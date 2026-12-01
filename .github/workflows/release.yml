@@ -10,20 +10,41 @@ permissions:
 
 jobs:
   build-release:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.slug }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            slug: linux-amd64
             archive: tar.gz
+            run_tests: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            slug: linux-arm64
+            archive: tar.gz
+            run_tests: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            slug: windows-amd64
             archive: zip
+            run_tests: true
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            slug: windows-arm64
+            archive: zip
+            run_tests: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            slug: macos-amd64
+            archive: tar.gz
+            run_tests: false
           - os: macos-latest
             target: aarch64-apple-darwin
+            slug: macos-arm64
             archive: tar.gz
+            run_tests: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,52 +54,72 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Install Linux ARM64 cross-linker
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+
+      - name: Ensure Windows ARM64 MSVC libraries
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $armLib = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\lib\arm64\msvcrt.lib" -ErrorAction SilentlyContinue
+          if (-not $armLib) {
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $installPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+            Start-Process -FilePath $installer -ArgumentList "modify","--installPath","`"$installPath`"","--add","Microsoft.VisualStudio.Component.VC.Tools.ARM64","--quiet","--norestart" -Wait -NoNewWindow
+          }
+
       - name: Build release binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: cargo build --workspace --release --locked --target ${{ matrix.target }}
 
       - name: Run release tests
+        if: matrix.run_tests
         run: cargo test --workspace --release --locked --target ${{ matrix.target }}
 
       - name: Package artifacts (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p staging/bin staging/lib staging/include staging/examples
-          cp target/${{ matrix.target }}/release/terrabound-cli staging/bin/
-          cp target/${{ matrix.target }}/release/terrabound-server staging/bin/
-          cp target/${{ matrix.target }}/release/terrabound-FGBbuilder staging/bin/
+          pkg="terrabound-${GITHUB_REF_NAME}-${{ matrix.slug }}"
+          mkdir -p "staging/$pkg/bin" "staging/$pkg/lib" "staging/$pkg/include" "staging/$pkg/python/terrabound"
+          cp "target/${{ matrix.target }}/release/terrabound-cli" "staging/$pkg/bin/"
+          cp "target/${{ matrix.target }}/release/terrabound-server" "staging/$pkg/bin/"
+          cp "target/${{ matrix.target }}/release/terrabound-FGBbuilder" "staging/$pkg/bin/"
           ffi=libterrabound_ffi.so
           if [[ "$RUNNER_OS" == macOS ]]; then ffi=libterrabound_ffi.dylib; fi
-          cp "target/${{ matrix.target }}/release/$ffi" target/${{ matrix.target }}/release/libterrabound_ffi.a staging/lib/
-          cp crates/terrabound-ffi/include/terrabound.h staging/include/
-          cp examples/sdk/* staging/examples/
-          cp LICENSE README.md CHANGELOG.md staging/
-          cp -R data/sample staging/
-          cp -R bindings docs staging/
-          cp README.zh.md CONTRIBUTING.md staging/
-          tar -czf "terrabound-$GITHUB_REF_NAME-${{ matrix.target }}.tar.gz" -C staging .
+          cp "target/${{ matrix.target }}/release/$ffi" "target/${{ matrix.target }}/release/libterrabound_ffi.a" "staging/$pkg/lib/"
+          cp crates/terrabound-ffi/include/terrabound.h "staging/$pkg/include/"
+          cp bindings/python/pyproject.toml bindings/python/README.md "staging/$pkg/python/"
+          cp bindings/python/terrabound/__init__.py "staging/$pkg/python/terrabound/"
+          cp LICENSE "staging/$pkg/"
+          tar -czf "${pkg}.tar.gz" -C staging "$pkg"
 
       - name: Package artifacts (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path staging/bin, staging/lib, staging/include, staging/examples | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/terrabound-cli.exe staging/bin/
-          Copy-Item target/${{ matrix.target }}/release/terrabound-server.exe staging/bin/
-          Copy-Item target/${{ matrix.target }}/release/terrabound-FGBbuilder.exe staging/bin/
-          Copy-Item target/${{ matrix.target }}/release/terrabound_ffi.dll staging/bin/
-          Copy-Item target/${{ matrix.target }}/release/terrabound_ffi.dll.lib staging/lib/
-          Copy-Item target/${{ matrix.target }}/release/terrabound_ffi.lib staging/lib/
-          Copy-Item crates/terrabound-ffi/include/terrabound.h staging/include/
-          Copy-Item examples/sdk/* staging/examples/
-          Copy-Item LICENSE, README.md, README.zh.md, CONTRIBUTING.md, CHANGELOG.md staging/
-          Copy-Item data/sample, bindings, docs staging/ -Recurse
-          Compress-Archive -Path staging/* -DestinationPath "terrabound-${env:GITHUB_REF_NAME}-${{ matrix.target }}.zip"
+          $pkg = "terrabound-${env:GITHUB_REF_NAME}-${{ matrix.slug }}"
+          New-Item -ItemType Directory -Force -Path "staging/$pkg/bin", "staging/$pkg/lib", "staging/$pkg/include", "staging/$pkg/python/terrabound" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/terrabound-cli.exe" "staging/$pkg/bin/"
+          Copy-Item "target/${{ matrix.target }}/release/terrabound-server.exe" "staging/$pkg/bin/"
+          Copy-Item "target/${{ matrix.target }}/release/terrabound-FGBbuilder.exe" "staging/$pkg/bin/"
+          Copy-Item "target/${{ matrix.target }}/release/terrabound_ffi.dll" "staging/$pkg/bin/"
+          Copy-Item "target/${{ matrix.target }}/release/terrabound_ffi.dll.lib" "staging/$pkg/lib/"
+          Copy-Item "target/${{ matrix.target }}/release/terrabound_ffi.lib" "staging/$pkg/lib/"
+          Copy-Item crates/terrabound-ffi/include/terrabound.h "staging/$pkg/include/"
+          Copy-Item bindings/python/pyproject.toml, bindings/python/README.md "staging/$pkg/python/"
+          Copy-Item bindings/python/terrabound/__init__.py "staging/$pkg/python/terrabound/"
+          Copy-Item LICENSE "staging/$pkg/"
+          Compress-Archive -Path "staging/$pkg" -DestinationPath "${pkg}.zip"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: terrabound-${{ matrix.target }}
+          name: terrabound-${{ matrix.slug }}
           path: terrabound-*.${{ matrix.archive }}
           if-no-files-found: error
 
@@ -97,10 +138,12 @@ jobs:
         working-directory: assets
         run: sha256sum terrabound-*.tar.gz terrabound-*.zip > SHA256SUMS
 
-      - name: Create draft release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          name: TerraBound ${{ github.ref_name }}
+          draft: false
+          generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
             assets/terrabound-*.tar.gz

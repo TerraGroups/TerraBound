@@ -35,6 +35,22 @@ LOD_FILES = (
     ("l2", "boundaries_l2.fgb"),
 )
 
+PLATFORM_SLUGS = {
+    "x86_64-pc-windows-msvc": "windows-amd64",
+    "aarch64-pc-windows-msvc": "windows-arm64",
+    "x86_64-unknown-linux-gnu": "linux-amd64",
+    "aarch64-unknown-linux-gnu": "linux-arm64",
+    "armv7-unknown-linux-gnueabihf": "linux-arm",
+    "x86_64-apple-darwin": "macos-amd64",
+    "aarch64-apple-darwin": "macos-arm64",
+    "aarch64-linux-android": "android-arm64",
+    "armv7-linux-androideabi": "android-arm",
+    "x86_64-linux-android": "android-amd64",
+    "aarch64-apple-ios": "ios-arm64",
+    "aarch64-apple-ios-sim": "ios-sim-arm64",
+    "x86_64-apple-ios": "ios-sim-amd64",
+}
+
 def package(target,build_root,data,languages,provenance,output_root,lod_dir=None):
     if bool(data) == bool(lod_dir):
         raise ValueError("Provide exactly one of --data or --lod-dir")
@@ -91,9 +107,7 @@ def package(target,build_root,data,languages,provenance,output_root,lod_dir=None
             relative="materials/"+Path(name).as_posix();copy(original,root/relative);materials.append(relative)
         source["license_materials"]=materials
     (root/"provenance.json").write_bytes(canonical(source_provenance)+b"\n")
-    for name in ["Cargo.lock","LICENSE","README.md","README.zh.md"]:copy(ROOT/name,root/name)
-    for p in (ROOT/"examples/sdk").rglob("*"):
-        if p.is_file() and "__pycache__" not in p.parts:copy(p,root/"examples"/p.relative_to(ROOT/"examples/sdk"))
+    copy(ROOT/"LICENSE",root/"LICENSE")
     copy(build_dir/"build.json",root/"build.json")
     copy(build_dir/"architecture.json",root/"architecture.json")
     version=tomllib.loads((ROOT/"Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
@@ -112,7 +126,8 @@ def archive(root, output):
     root=Path(root).resolve();output=Path(output).resolve();output.parent.mkdir(parents=True,exist_ok=True)
     if output.exists():raise FileExistsError(output)
     version=tomllib.loads((ROOT/"Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    prefix=f"terrabound-{version}-"+root.name
+    slug=PLATFORM_SLUGS.get(root.name,root.name)
+    prefix=f"terrabound-{version}-{slug}"
     files=sorted((p for p in root.rglob("*") if p.is_file()),key=lambda p:(p.relative_to(root).as_posix()=="data/boundaries.fgb",p.relative_to(root).as_posix()))
     if output.suffix==".zip":
         with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as z:

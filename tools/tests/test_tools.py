@@ -141,15 +141,21 @@ class EngineToolsTests(unittest.TestCase):
                 self.assertIn("container_error", json.loads(trunc_report.read_text(encoding="utf-8")))
 
     def test_release_matrix_archive_reads_cargo_version(self):
+        import tarfile
+        import zipfile
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            stage_dir = root / "x86_64-pc-windows-msvc"
+            stage_dir = root / "x86_64-unknown-linux-gnu"
             (stage_dir / "include").mkdir(parents=True)
             (stage_dir / "include/terrabound.h").write_text("// header\n", encoding="utf-8")
-            zip_out = root / "terrabound-sdk.zip"
-            archive_meta = release_matrix.archive(stage_dir, zip_out)
-            self.assertTrue(zip_out.is_file())
-            self.assertEqual(archive_meta["file"], "terrabound-sdk.zip")
+            tar_out = root / "terrabound-linux-amd64.tar.gz"
+            archive_meta = release_matrix.archive(stage_dir, tar_out)
+            self.assertTrue(tar_out.is_file())
+            self.assertEqual(archive_meta["file"], "terrabound-linux-amd64.tar.gz")
+            with tarfile.open(tar_out, "r:gz") as tf:
+                names = tf.getnames()
+                self.assertEqual(names, ["terrabound-1.0.0-linux-amd64/include/terrabound.h"])
+                self.assertNotIn("unknown", names[0])
 
 
 if __name__ == "__main__":
