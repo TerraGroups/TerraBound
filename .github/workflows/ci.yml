@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-check:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build workspace
+        run: cargo build --workspace --locked
+
+      - name: Run Rust tests
+        run: cargo test --workspace --locked
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r tools/requirements.txt wheel
+
+      - name: Verify sample FGB, geometry audit, clean Python wheel, and SDK examples
+        shell: python
+        run: |
+          import os, subprocess, sys, tempfile
+          from pathlib import Path
+
+          root = Path.cwd()
+          suffix = ".exe" if os.name == "nt" else ""
+          lib_name = (
+              "terrabound_ffi.dll" if os.name == "nt"
+              else ("libterrabound_ffi.dylib" if sys.platform == "darwin" else "libterrabound_ffi.so")
+          )
+          lib_path = (root / "target/debug" / lib_name).resolve()
+          builder = root / "target/debug" / ("terrabound-FGBbuilder" + suffix)
+
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_path = Path(tmp)
+              sample_fgb = tmp_path / "sample.fgb"
+              audit_json = tmp_path / "audit.json"
+              wheel_dir = tmp_path / "wheels"
+              venv_dir = tmp_path / "venv"
+
+              subprocess.run([str(builder), "--input", "data/sample/sample.geojson", "--output", str(sample_fgb)], check=True)
+              subprocess.run([sys.executable, "tools/check_geometry.py", str(sample_fgb), "--output", str(audit_json)], check=True)
+              subprocess.run([sys.executable, "examples/sdk/python_example.py", str(sample_fgb), "--library", str(lib_path)], check=True)
+
+              subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "bindings/python", "-w", str(wheel_dir)], check=True)
+              wheel = next(wheel_dir.glob("terrabound-*.whl"))
+              subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+              venv_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+              subprocess.run([str(venv_py), "-m", "pip", "install", "--no-deps", str(wheel)], check=True)
+
+              env = os.environ.copy()
+              env["TERRABOUND_LIB"] = str(lib_path)
+              check_code = (
+                  "import os; from pathlib import Path; from terrabound import TerraBoundEngine; "
+                  f"tb = TerraBoundEngine(r'{sample_fgb}', mode='mmap'); "
+                  "assert tb.library_path == Path(os.environ['TERRABOUND_LIB']).resolve(); "
+                  "hit = tb.resolve(0.5, 0.5, allow_snap=False); "
+                  "assert hit['match_type'] == 'exact' and hit['stable_id'] == 'sample_district'; "
+                  "col = tb.boundary({'stable_id': hit['stable_id']}); "
+                  "assert col['numberReturned'] == 1; "
+                  "tb.close()"
+              )
+              subprocess.run([str(venv_py), "-c", check_code], cwd=tmp_path, env=env, check=True)
+
+              if os.name != "nt":
+                  c_bin = tmp_path / "sdk_example"
+                  subprocess.run([
+                      "cc", "-O2", "-Icrates/terrabound-ffi/include", "examples/sdk/sdk_example.c",
+                      "-Ltarget/debug", "-lterrabound_ffi", "-o", str(c_bin)
+                  ], check=True)
+                  c_env = os.environ.copy()
+                  ld_key = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+                  c_env[ld_key] = str((root / "target/debug").resolve())
+                  subprocess.run([str(c_bin), str(sample_fgb)], env=c_env, check=True)
+
+      - name: Run Python unit & interface tests
+        run: python -m unittest discover -s tools/tests -v
+
+      - name: Smoke test the container
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          docker build -t terrabound-ci .
+          container=$(docker run -d -p 127.0.0.1:8080:8080 terrabound-ci)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:8080/health

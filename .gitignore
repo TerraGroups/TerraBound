@@ -1,0 +1,66 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Python virtual environment, caches, and packaging
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+/build/
+/bindings/python/build/
+/bindings/python/dist/
+
+# Accidental local runtime directory
+/~/
+
+# Release distributions and temporary artifacts
+/dist/
+/temp/
+
+# Keep externally sourced and generated datasets out of the public repository.
+/data/*
+!/data/sample/
+/data/sample/*
+!/data/sample/sample.geojson
+!/data/sample/provenance.json
+!/data/sample/fixture-license.txt
+*.fgb
+*.db
+*.db.bz2
+*.sqlite
+*.bin
+*.tar
+*.tar.gz
+*.tgz
+*.tar.bz2
+*.zip
+*.gz
+*.whl
+.coverage
+coverage.xml
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+
+# Compiled binaries
+*.exe
+*.dll
+*.so
+*.dylib
+
+# IDE and OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

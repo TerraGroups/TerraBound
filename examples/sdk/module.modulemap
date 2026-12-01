@@ -1,0 +1,4 @@
+module TerraBound {
+  header "../include/terrabound.h"
+  export *
+}

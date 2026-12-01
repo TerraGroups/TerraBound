@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 232" width="920" height="232" fill="none">
+  <defs>
+    <linearGradient id="bd-bg" x1="0" y1="0" x2="920" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="52%" stop-color="#090E1A"/>
+      <stop offset="100%" stop-color="#050811"/>
+    </linearGradient>
+
+    <radialGradient id="bd-glow" cx="122" cy="116" r="145" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14B8A6" stop-opacity="0.26"/>
+      <stop offset="60%" stop-color="#0EA5E9" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#090E1A" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="bd-rim" x1="0" y1="0" x2="920" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334155" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#1E293B" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#1E293B" stop-opacity="0.8"/>
+    </linearGradient>
+
+    <radialGradient id="bd-sphere" cx="104" cy="90" r="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#283756" stop-opacity="0.84"/>
+      <stop offset="100%" stop-color="#080D1A" stop-opacity="0.96"/>
+    </radialGradient>
+
+    <linearGradient id="bd-poly" x1="118" y1="120" x2="396" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.56"/>
+      <stop offset="50%" stop-color="#0EA5E9" stop-opacity="0.44"/>
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0.34"/>
+    </linearGradient>
+
+    <linearGradient id="bd-west" x1="118" y1="120" x2="246" y2="378" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#99F6E4" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <linearGradient id="bd-border" x1="142" y1="376" x2="386" y2="132" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="48%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <linearGradient id="bd-word" x1="224" y1="52" x2="540" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+
+    <linearGradient id="bd-accent" x1="365" y1="54" x2="545" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <linearGradient id="bd-divider" x1="224" y1="116" x2="760" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.45"/>
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Deep Midnight Card Container -->
+  <rect x="2" y="2" width="916" height="228" rx="28" fill="url(#bd-bg)" stroke="url(#bd-rim)" stroke-width="2"/>
+  <rect x="2" y="2" width="916" height="228" rx="28" fill="url(#bd-glow)"/>
+
+  <!-- Subtle Right-Side Decorative Graticule Arcs -->
+  <g stroke="#38BDF8" stroke-opacity="0.06" stroke-width="1.4">
+    <circle cx="868" cy="116" r="112"/>
+    <circle cx="868" cy="116" r="168"/>
+    <line x1="736" y1="2" x2="736" y2="230"/>
+    <line x1="824" y1="2" x2="824" y2="230"/>
+  </g>
+
+  <!-- Left Faceted 'TB' Emblem (Centered at 122, 116) -->
+  <g transform="translate(122, 116)">
+    <circle cx="0" cy="0" r="76" fill="url(#bd-sphere)" stroke="#475569" stroke-opacity="0.55" stroke-width="1.5"/>
+    <g transform="rotate(14)" stroke="#94A3B8" stroke-opacity="0.18" stroke-width="1" stroke-linejoin="round">
+      <polygon points="0,-76 43,-61 70,-27 70,27 43,61 0,76 -43,61 -70,27 -70,-27 -43,-61"/>
+    </g>
+    <g transform="scale(0.425) translate(-256, -256)">
+      <circle cx="290" cy="316" r="21" stroke="#FB923C" stroke-opacity="0.30" stroke-width="2"/>
+      <circle cx="290" cy="316" r="13.5" stroke="#FDBA74" stroke-opacity="0.70" stroke-width="2.3"/>
+      <circle cx="290" cy="316" r="7.5" fill="#FB923C"/>
+      <path
+        fill-rule="evenodd"
+        d="M 118,162 L 150,130 L 222,118 L 278,128 L 342,136 L 384,168 L 390,208 L 360,238 L 308,254 L 368,278 L 396,318 L 366,368 L 304,394 L 230,384 L 158,368 L 174,278 L 192,192 L 130,198 Z
+           M 268,166 L 298,176 L 334,168 L 348,196 L 322,228 L 286,216 L 252,222 Z
+           M 252,272 L 294,282 L 328,274 L 346,308 L 326,344 L 282,354 L 234,332 Z"
+        fill="url(#bd-poly)"
+      />
+      <polygon points="118,162 150,130 222,118 278,128 242,188 224,250 206,310 230,384 158,368 174,278 192,192 130,198" fill="url(#bd-west)"/>
+      <g stroke="#99F6E4" stroke-opacity="0.40" stroke-width="2.4" stroke-linejoin="round">
+        <polyline points="278,128 242,188 224,250 206,310 230,384"/>
+        <polyline points="224,250 272,246 308,254"/>
+        <line x1="150" y1="130" x2="192" y2="192"/>
+        <line x1="308" y1="254" x2="366" y2="368"/>
+      </g>
+      <g stroke="#5EEAD4" stroke-opacity="0.62" stroke-width="2.8" stroke-linejoin="round">
+        <polygon points="268,166 298,176 334,168 348,196 322,228 286,216 252,222"/>
+        <polygon points="252,272 294,282 328,274 346,308 326,344 282,354 234,332"/>
+      </g>
+      <polygon
+        points="118,162 150,130 222,118 278,128 342,136 384,168 390,208 360,238 308,254 368,278 396,318 366,368 304,394 230,384 158,368 174,278 192,192 130,198"
+        stroke="url(#bd-border)"
+        stroke-width="6"
+        stroke-linejoin="round"
+      />
+    </g>
+  </g>
+
+  <!-- Brand Wordmark & '辨疆' Pill Badge -->
+  <text x="224" y="98" font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="54" font-weight="800" letter-spacing="-1.2" fill="url(#bd-word)">Terra<tspan fill="url(#bd-accent)">Bound</tspan></text>
+
+  <rect x="552" y="60" width="84" height="37" rx="10" fill="#112236" stroke="#2DD4BF" stroke-opacity="0.48" stroke-width="1.5"/>
+  <text x="594" y="85" text-anchor="middle" font-family="'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" font-size="20" font-weight="700" letter-spacing="2" fill="#5EEAD4">辨疆</text>
+
+  <!-- Subtle Luminous Gradient Hairline Divider -->
+  <line x1="224" y1="117" x2="760" y2="117" stroke="url(#bd-divider)" stroke-width="1.2"/>
+
+  <!-- Bilingual Subtitles (Chinese + English) -->
+  <text x="225" y="148" font-family="'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', 'Segoe UI', sans-serif" font-size="18.5" font-weight="600" letter-spacing="0.8" fill="#E2E8F0">轻量级、离线优先的行政边界查询引擎与 SDK</text>
+  <text x="225" y="177" font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="500" letter-spacing="0.3" fill="#94A3B8">Offline-First Administrative Boundary Resolution Engine &amp; SDK · Built in Rust</text>
+</svg>

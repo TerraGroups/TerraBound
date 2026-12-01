@@ -1,0 +1,24 @@
+[package]
+name = "terrabound-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core geometry, spatial indexing and offline resolution engine for TerraBound"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+memmap2.workspace = true
+geo.workspace = true
+geo-types.workspace = true
+rstar.workspace = true
+flatgeobuf.workspace = true
+geozero.workspace = true
+tempfile = "3"
+sha2 = "0.10"
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

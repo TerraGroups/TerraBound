@@ -1,0 +1,8 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!data/
+!data/sample/
+!data/sample/sample.geojson

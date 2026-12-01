@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "review_status": "Synthetic fixture only; no real-world geographic claim",
+  "sources": [{
+    "id": "terrabound-synthetic-fixture",
+    "version": "1.0",
+    "acquired_from": "repository:data/sample/sample.geojson",
+    "sha256": "877ca0e3196bc8c0c7d62eb68931b6b9ca55f40b8529363e36ba26dbd42aadcf",
+    "crs": "EPSG:4326",
+    "coverage": "Artificial square [0,0,1,1]; no administrative coverage",
+    "license_materials": ["fixture-license.txt"]
+  }]
+}

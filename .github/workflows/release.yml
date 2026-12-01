@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-release:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binaries
+        run: cargo build --workspace --release --locked --target ${{ matrix.target }}
+
+      - name: Run release tests
+        run: cargo test --workspace --release --locked --target ${{ matrix.target }}
+
+      - name: Package artifacts (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p staging/bin staging/lib staging/include staging/examples
+          cp target/${{ matrix.target }}/release/terrabound-cli staging/bin/
+          cp target/${{ matrix.target }}/release/terrabound-server staging/bin/
+          cp target/${{ matrix.target }}/release/terrabound-FGBbuilder staging/bin/
+          ffi=libterrabound_ffi.so
+          if [[ "$RUNNER_OS" == macOS ]]; then ffi=libterrabound_ffi.dylib; fi
+          cp "target/${{ matrix.target }}/release/$ffi" target/${{ matrix.target }}/release/libterrabound_ffi.a staging/lib/
+          cp crates/terrabound-ffi/include/terrabound.h staging/include/
+          cp examples/sdk/* staging/examples/
+          cp LICENSE README.md CHANGELOG.md staging/
+          cp -R data/sample staging/
+          cp -R bindings docs staging/
+          cp README.zh.md CONTRIBUTING.md staging/
+          tar -czf "terrabound-$GITHUB_REF_NAME-${{ matrix.target }}.tar.gz" -C staging .
+
+      - name: Package artifacts (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging/bin, staging/lib, staging/include, staging/examples | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/terrabound-cli.exe staging/bin/
+          Copy-Item target/${{ matrix.target }}/release/terrabound-server.exe staging/bin/
+          Copy-Item target/${{ matrix.target }}/release/terrabound-FGBbuilder.exe staging/bin/
+          Copy-Item target/${{ matrix.target }}/release/terrabound_ffi.dll staging/bin/
+          Copy-Item target/${{ matrix.target }}/release/terrabound_ffi.dll.lib staging/lib/
+          Copy-Item target/${{ matrix.target }}/release/terrabound_ffi.lib staging/lib/
+          Copy-Item crates/terrabound-ffi/include/terrabound.h staging/include/
+          Copy-Item examples/sdk/* staging/examples/
+          Copy-Item LICENSE, README.md, README.zh.md, CONTRIBUTING.md, CHANGELOG.md staging/
+          Copy-Item data/sample, bindings, docs staging/ -Recurse
+          Compress-Archive -Path staging/* -DestinationPath "terrabound-${env:GITHUB_REF_NAME}-${{ matrix.target }}.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: terrabound-${{ matrix.target }}
+          path: terrabound-*.${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    needs: build-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: terrabound-*
+          merge-multiple: true
+          path: assets
+      - name: Generate archive checksums
+        working-directory: assets
+        run: sha256sum terrabound-*.tar.gz terrabound-*.zip > SHA256SUMS
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          fail_on_unmatched_files: true
+          files: |
+            assets/terrabound-*.tar.gz
+            assets/terrabound-*.zip
+            assets/SHA256SUMS

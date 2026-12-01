@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "terrabound"
+version = "0.1.0"
+description = "Python ctypes wrapper for the TerraBound C ABI 1 offline administrative boundary engine"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [{name = "TerraBound Contributors"}]
+keywords = ["geocoding", "reverse-geocoding", "gis", "flatgeobuf", "offline"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["terrabound*"]
