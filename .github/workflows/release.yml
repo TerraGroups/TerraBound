@@ -36,16 +36,16 @@ jobs:
             slug: windows-arm64
             archive: zip
             run_tests: false
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             slug: macos-amd64
             archive: tar.gz
-            run_tests: false
-          - os: macos-latest
+            run_tests: true
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             slug: macos-arm64
             archive: tar.gz
-            run_tests: true
+            run_tests: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
