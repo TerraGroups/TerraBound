@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-01
+
 ### Added
 - **Core Engine (`terrabound-core`)**:
   - Eager in-memory (`InMemoryEngine`) and `mmap` lazy-decoding (`MmapEngine`) spatial resolution engines with a 64 MiB $O(1)$ LRU geometry cache.

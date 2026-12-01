@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "terrabound-FGBbuilder"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "flatgeobuf",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "terrabound-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "serde",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "terrabound-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flatgeobuf",
  "geo",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "terrabound-ffi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "terrabound-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "clap",
