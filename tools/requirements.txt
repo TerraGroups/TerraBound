@@ -1,4 +1,5 @@
 # Minimal dependencies for TerraBound engine-side tools (tools/check_geometry.py).
 # Full data acquisition & i18n pipeline dependencies live in the sibling `TerraBound-Data` repository.
 flatbuffers>=23.0
+requests>=2.31.0
 shapely>=2.0.0
