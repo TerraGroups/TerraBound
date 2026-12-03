@@ -29,6 +29,7 @@ fn make_feature(
             AdminUnit::new(d, LocalizedName::new(d, d)).with_identity(format!("dist:{d}"), "gb")
         }),
         adm4: None,
+        adm5: None,
         bbox: geom.bbox(),
         centroid: geom.centroid(),
         geometry: geom,
@@ -199,7 +200,7 @@ fn multi_lod_build_open_dir_and_viewport_bbox_queries() {
         .validate()
         .is_err());
     assert!(BoundaryQuery::default()
-        .with_max_level(5)
+        .with_max_level(6)
         .validate()
         .is_err());
     assert!(parse_bbox_str("1,2,3").is_err());

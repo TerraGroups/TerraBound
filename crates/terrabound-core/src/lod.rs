@@ -4,7 +4,7 @@ use crate::{
 use geo::{Area, BooleanOps, SimplifyVwPreserve};
 use rstar::{RTree, RTreeObject, AABB};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -119,9 +119,9 @@ impl SimplifyOptions {
             )));
         }
         if let Some(level) = self.max_level {
-            if level > 4 {
+            if level > 5 {
                 return Err(TerraBoundError::InvalidOption(format!(
-                    "Invalid max_level {level}: expected 0..=4"
+                    "Invalid max_level {level}: expected 0..=5"
                 )));
             }
         }
@@ -711,10 +711,7 @@ fn dissolve_via_boolean_ops(records: &[&FeatureRecord]) -> Result<MultiPolygon, 
                     while let Some(a) = iter.next() {
                         pairs.push((a, iter.next()));
                     }
-                    let sub_workers = std::thread::available_parallelism()
-                        .map(|w| w.get().clamp(1, 8))
-                        .unwrap_or(1)
-                        .min(pairs.len());
+                    let sub_workers = crate::engine::configured_workers(Some(8)).min(pairs.len());
                     let next_idx = AtomicUsize::new(0);
                     let out_slots: Vec<Mutex<Option<geo_types::MultiPolygon<f64>>>> =
                         (0..pairs.len()).map(|_| Mutex::new(None)).collect();
@@ -783,10 +780,11 @@ fn build_dissolved_record(
 ) -> Result<FeatureRecord, TerraBoundError> {
     let first = group[0];
     let geom = dissolve_records(group)?;
-    let (stable_id, source_id, adm1, adm2, adm3, adm4) = match max_level {
+    let (stable_id, source_id, adm1, adm2, adm3, adm4, adm5) = match max_level {
         0 => (
             format!("lod0:{}", first.adm0.code),
             first.adm0.stable_id.clone(),
+            None,
             None,
             None,
             None,
@@ -801,6 +799,7 @@ fn build_dissolved_record(
                     None,
                     None,
                     None,
+                    None,
                 )
             } else if let Some(a2) = &first.adm2 {
                 (
@@ -810,11 +809,13 @@ fn build_dissolved_record(
                     Some(a2.clone()),
                     None,
                     None,
+                    None,
                 )
             } else {
                 (
                     format!("lod1:{}", first.adm0.code),
                     first.adm0.stable_id.clone(),
+                    None,
                     None,
                     None,
                     None,
@@ -844,6 +845,7 @@ fn build_dissolved_record(
             first.adm2.clone(),
             None,
             None,
+            None,
         ),
         3 => (
             format!(
@@ -869,6 +871,35 @@ fn build_dissolved_record(
             first.adm2.clone(),
             first.adm3.clone(),
             None,
+            None,
+        ),
+        4 => (
+            format!(
+                "lod4:{}:{}",
+                first.adm0.code,
+                first
+                    .adm4
+                    .as_ref()
+                    .or(first.adm3.as_ref())
+                    .or(first.adm2.as_ref())
+                    .or(first.adm1.as_ref())
+                    .unwrap_or(&first.adm0)
+                    .stable_id
+            ),
+            first
+                .adm4
+                .as_ref()
+                .or(first.adm3.as_ref())
+                .or(first.adm2.as_ref())
+                .or(first.adm1.as_ref())
+                .unwrap_or(&first.adm0)
+                .stable_id
+                .clone(),
+            first.adm1.clone(),
+            first.adm2.clone(),
+            first.adm3.clone(),
+            first.adm4.clone(),
+            None,
         ),
         _ => (
             first.stable_id.clone(),
@@ -877,6 +908,7 @@ fn build_dissolved_record(
             first.adm2.clone(),
             first.adm3.clone(),
             first.adm4.clone(),
+            first.adm5.clone(),
         ),
     };
     Ok(FeatureRecord {
@@ -888,6 +920,7 @@ fn build_dissolved_record(
         adm2,
         adm3,
         adm4,
+        adm5,
         bbox: geom.bbox(),
         centroid: geom.centroid(),
         geometry: geom,
@@ -902,10 +935,7 @@ where
     F: Fn(usize, &T) -> Result<R, E> + Sync,
 {
     let n = items.len();
-    let workers = std::thread::available_parallelism()
-        .map(|w| w.get())
-        .unwrap_or(1)
-        .min(n);
+    let workers = crate::engine::configured_workers(None).min(n);
     if workers <= 1 || n < 4 {
         let mut out = Vec::with_capacity(n);
         for (i, item) in items.iter().enumerate() {
@@ -969,6 +999,19 @@ fn dissolve_to_level(
             }
             3 => {
                 if let Some(a3) = &feat.adm3 {
+                    format!("{}:a3:{}", feat.adm0.code, a3.stable_id)
+                } else if let Some(a2) = &feat.adm2 {
+                    format!("{}:a2:{}", feat.adm0.code, a2.stable_id)
+                } else if let Some(a1) = &feat.adm1 {
+                    format!("{}:a1:{}", feat.adm0.code, a1.stable_id)
+                } else {
+                    format!("{}:a0:{}", feat.adm0.code, feat.adm0.stable_id)
+                }
+            }
+            4 => {
+                if let Some(a4) = &feat.adm4 {
+                    format!("{}:a4:{}", feat.adm0.code, a4.stable_id)
+                } else if let Some(a3) = &feat.adm3 {
                     format!("{}:a3:{}", feat.adm0.code, a3.stable_id)
                 } else if let Some(a2) = &feat.adm2 {
                     format!("{}:a2:{}", feat.adm0.code, a2.stable_id)
@@ -1476,7 +1519,7 @@ fn simplify_only(
     })
 }
 
-/// Dissolves features to `max_level` (`0..=3`) if requested, then simplifies shared boundaries.
+/// Dissolves features to `max_level` (`0..=4`) if requested, then simplifies shared boundaries.
 /// Dissolving before simplifying avoids simplifying thousands of internal county/province borders
 /// that are removed by dissolve and prevents per-unit fallback mismatches from breaking shared edges.
 pub fn simplify_features(
@@ -1488,7 +1531,7 @@ pub fn simplify_features(
         return Err(TerraBoundError::EmptyDataset);
     }
 
-    if let Some(lvl @ (0..=3)) = options.max_level {
+    if let Some(lvl @ (0..=4)) = options.max_level {
         let dissolved = dissolve_to_level(features, lvl)?;
         if options.tolerance > 0.0 {
             simplify_only(&dissolved, options.tolerance)
@@ -1552,8 +1595,36 @@ impl MultiLodEngine {
         allow_degraded_primary: bool,
         i18n_dir: Option<&Path>,
     ) -> Result<Self, TerraBoundError> {
+        let i18n_dirs: Vec<PathBuf> = i18n_dir.into_iter().map(PathBuf::from).collect();
+        Self::open_dir_with_extensions(
+            dir,
+            primary,
+            mmap,
+            cache_budget_bytes,
+            allow_degraded_primary,
+            &i18n_dirs,
+            &[],
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_dir_with_extensions(
+        dir: impl AsRef<Path>,
+        primary: Option<Arc<TerraBoundEngine>>,
+        mmap: bool,
+        cache_budget_bytes: usize,
+        allow_degraded_primary: bool,
+        i18n_dirs: &[PathBuf],
+        extensions: &[PathBuf],
+        extension_dir: Option<&Path>,
+    ) -> Result<Self, TerraBoundError> {
         let dir = dir.as_ref();
         let has_explicit_primary = primary.is_some();
+        let shared_cache = primary
+            .as_ref()
+            .map(|p| Arc::clone(p.shared_cache()))
+            .unwrap_or_else(|| Arc::new(crate::SharedGeometryCache::new(cache_budget_bytes)));
         let mut raw_levels: [Option<TerraBoundEngine>; 4] = [None, None, None, None];
         let mut found_any = false;
         for level in LodLevel::ALL {
@@ -1564,8 +1635,12 @@ impl MultiLodEngine {
                     // Explicit primary already serves full-precision point lookup & L3 boundaries.
                     continue;
                 }
-                let engine =
-                    TerraBoundEngine::open_with_cache_bytes(&path, mmap, cache_budget_bytes)?;
+                let engine = TerraBoundEngine::open_with_shared_cache(
+                    &path,
+                    mmap,
+                    Arc::clone(&shared_cache),
+                    10_000 + level.as_u8() as u32,
+                )?;
                 raw_levels[level.as_u8() as usize] = Some(engine);
             }
         }
@@ -1577,14 +1652,22 @@ impl MultiLodEngine {
         }
 
         let (primary, primary_source, levels) = if let Some(mut explicit) = primary {
-            if let Some(i18n) = i18n_dir {
+            if !i18n_dirs.is_empty() || !extensions.is_empty() || extension_dir.is_some() {
                 let mutable = Arc::get_mut(&mut explicit).ok_or_else(|| {
                     TerraBoundError::InvalidOption(
-                        "Load i18n packs onto an explicit primary engine before sharing its Arc"
+                        "Configure i18n packs and extensions on an explicit primary engine before sharing its Arc"
                             .into(),
                     )
                 })?;
-                mutable.load_i18n_dir(i18n)?;
+                for i18n in i18n_dirs {
+                    mutable.merge_i18n_dir(i18n)?;
+                }
+                if let Some(ext_dir) = extension_dir {
+                    mutable.attach_extension_dir(ext_dir)?;
+                }
+                for ext in extensions {
+                    mutable.attach_extension(ext)?;
+                }
             }
             let mut levels = raw_levels.map(|opt| opt.map(Arc::new));
             levels[LodLevel::L3.as_u8() as usize] = Some(Arc::clone(&explicit));
@@ -1603,11 +1686,19 @@ impl MultiLodEngine {
                     dir.display()
                 )));
             };
-            if let Some(i18n) = i18n_dir {
-                raw_levels[selected_idx]
+            {
+                let selected = raw_levels[selected_idx]
                     .as_mut()
-                    .expect("selected primary tier exists")
-                    .load_i18n_dir(i18n)?;
+                    .expect("selected primary tier exists");
+                for i18n in i18n_dirs {
+                    selected.merge_i18n_dir(i18n)?;
+                }
+                if let Some(ext_dir) = extension_dir {
+                    selected.attach_extension_dir(ext_dir)?;
+                }
+                for ext in extensions {
+                    selected.attach_extension(ext)?;
+                }
             }
             let levels = raw_levels.map(|opt| opt.map(Arc::new));
             let primary_arc = levels[selected_idx]
@@ -1631,26 +1722,48 @@ impl MultiLodEngine {
         path: impl AsRef<Path>,
         mmap: bool,
         cache_budget_bytes: usize,
-        extra_i18n_dir: Option<&Path>,
+        extra_i18n_dirs: &[PathBuf],
+    ) -> Result<Self, TerraBoundError> {
+        Self::open_release_with_extensions(path, mmap, cache_budget_bytes, extra_i18n_dirs, &[], None)
+    }
+
+    pub fn open_release_with_extensions(
+        path: impl AsRef<Path>,
+        mmap: bool,
+        cache_budget_bytes: usize,
+        extra_i18n_dirs: &[PathBuf],
+        extra_extensions: &[PathBuf],
+        extra_extension_dir: Option<&Path>,
     ) -> Result<Self, TerraBoundError> {
         let path = path.as_ref();
         let manifest = crate::release::verify_release(path)?;
         let root = path.parent().unwrap_or(Path::new("."));
         let mut engine =
             TerraBoundEngine::open_release_with_cache_bytes(path, mmap, cache_budget_bytes)?;
-        if let Some(i18n_dir) = extra_i18n_dir {
-            engine.load_i18n_dir(i18n_dir)?;
+        for i18n_dir in extra_i18n_dirs {
+            engine.merge_i18n_dir(i18n_dir)?;
         }
+        if let Some(ext_dir) = extra_extension_dir {
+            engine.attach_extension_dir(ext_dir)?;
+        }
+        for ext in extra_extensions {
+            engine.attach_extension(ext)?;
+        }
+        let shared_cache = Arc::clone(engine.shared_cache());
         let primary = Arc::new(engine);
         let mut levels: [Option<Arc<TerraBoundEngine>>; 4] = [None, None, None, None];
         levels[LodLevel::L3.as_u8() as usize] = Some(Arc::clone(&primary));
         if let Some(lods) = manifest.get("lods").and_then(|v| v.as_object()) {
-            for level in [LodLevel::L0, LodLevel::L1, LodLevel::L2] {
+            for (idx, level) in [LodLevel::L0, LodLevel::L1, LodLevel::L2]
+                .into_iter()
+                .enumerate()
+            {
                 if let Some(rel) = lods.get(level.name()).and_then(|v| v.as_str()) {
-                    let tier = TerraBoundEngine::open_with_cache_bytes(
+                    let tier = TerraBoundEngine::open_with_shared_cache(
                         root.join(rel),
                         mmap,
-                        cache_budget_bytes,
+                        Arc::clone(&shared_cache),
+                        10_000 + idx as u32,
                     )?;
                     levels[level.as_u8() as usize] = Some(Arc::new(tier));
                 }

@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
     task::{Context, Poll},
 };
-use terrabound_core::{BoundaryQuery, TerraBoundEngine};
+use terrabound_core::{transform_bbox_from_wgs84, BoundaryQuery, CoordType, TerraBoundEngine};
 use tokio::{
     sync::{mpsc, oneshot, OwnedSemaphorePermit},
     task::JoinHandle,
@@ -108,6 +108,7 @@ pub async fn response(
     engine: Arc<TerraBoundEngine>,
     query: Option<BoundaryQuery>,
     compact: bool,
+    output_coord: CoordType,
 ) -> Result<Response, ApiError> {
     let permit = Arc::new(
         state
@@ -120,10 +121,10 @@ pub async fn response(
     let (ready, started) = oneshot::channel();
     let producer_permit = permit.clone();
     let producer = tokio::task::spawn_blocking(move || {
-        let features = engine
-            .selected_metadata(query.as_ref())
+        let items = engine
+            .select_boundary_items(query.as_ref())
             .map_err(io::Error::other)?;
-        if ready.send(features.len()).is_err() {
+        if ready.send(items.len()).is_err() {
             return Ok(());
         }
         let mut writer = ChunkWriter {
@@ -134,37 +135,51 @@ pub async fn response(
         if compact {
             write!(
                 writer,
-                "{{\"code\":0,\"message\":\"success\",\"data\":{{\"count\":{},\"items\":[",
-                features.len()
+                "{{\"code\":0,\"message\":\"success\",\"data\":{{\"coord_type\":\"{}\",\"count\":{},\"items\":[",
+                output_coord.as_str(),
+                items.len()
             )?;
-            for (index, feature) in features.iter().enumerate() {
+            for (index, item) in items.iter().enumerate() {
                 if index > 0 {
                     writer.write_all(b",")?;
                 }
+                let feature = engine.load_boundary_item(item).map_err(io::Error::other)?;
+                let bbox = transform_bbox_from_wgs84(feature.bbox, output_coord).to_geojson_bbox();
                 serde_json::to_writer(
                     &mut writer,
                     &serde_json::json!({
                         "stable_id":feature.stable_id,"code":feature.primary_code(),
                         "code_scheme":feature.primary_scheme(),"level":feature.resolved_level(),
-                        "name":feature.primary_name(),"bbox":feature.bbox.to_geojson_bbox()
+                        "name":feature.primary_name(),"bbox":bbox
                     }),
                 )?;
             }
             writer.write_all(b"]}}")?;
         } else {
-            write!(
-                writer,
-                "{{\"type\":\"FeatureCollection\",\"numberReturned\":{},\"features\":[",
-                features.len()
-            )?;
-            for (index, meta) in features.iter().enumerate() {
+            if let Some(crs_name) = output_coord.geojson_crs_name() {
+                write!(
+                    writer,
+                    "{{\"type\":\"FeatureCollection\",\"crs\":{{\"type\":\"name\",\"properties\":{{\"name\":\"{crs_name}\"}}}},\"numberReturned\":{},\"features\":[",
+                    items.len()
+                )?;
+            } else {
+                write!(
+                    writer,
+                    "{{\"type\":\"FeatureCollection\",\"numberReturned\":{},\"features\":[",
+                    items.len()
+                )?;
+            }
+            for (index, item) in items.iter().enumerate() {
                 if index > 0 {
                     writer.write_all(b",")?;
                 }
-                let record = engine.load_feature(meta).map_err(io::Error::other)?;
+                let record = engine.load_boundary_item(item).map_err(io::Error::other)?;
                 serde_json::to_writer(
                     &mut writer,
-                    &terrabound_core::geojson::Feature::new(record.as_ref()),
+                    &terrabound_core::geojson::Feature::with_coord_type(
+                        record.as_ref(),
+                        output_coord,
+                    ),
                 )?;
             }
             writer.write_all(b"]}")?;
@@ -201,6 +216,10 @@ pub async fn response(
             (
                 header::HeaderName::from_static("x-terrabound-feature-count"),
                 count.to_string(),
+            ),
+            (
+                header::HeaderName::from_static("x-terrabound-coord-type"),
+                output_coord.as_str().to_owned(),
             ),
         ],
         body,

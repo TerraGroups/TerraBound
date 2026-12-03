@@ -1,7 +1,8 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use terrabound_core::{
-    BoundaryQuery, InMemoryEngine, MmapEngine, ResolveOptions, TerraBoundEngine, TerraBoundError,
+    BoundaryQuery, CoordType, InMemoryEngine, MmapEngine, ResolveOptions, TerraBoundEngine,
+    TerraBoundError,
 };
 
 pub struct TbEngineWrapper {
@@ -53,10 +54,8 @@ pub unsafe extern "C" fn tb_engine_open_in_memory_release(
     let Ok(path) = CStr::from_ptr(path).to_str() else {
         return std::ptr::null_mut();
     };
-    match InMemoryEngine::open_release(path) {
-        Ok(engine) => Box::into_raw(Box::new(TbEngineWrapper {
-            engine: engine.into(),
-        })),
+    match TerraBoundEngine::open_release(path, false) {
+        Ok(engine) => Box::into_raw(Box::new(TbEngineWrapper { engine })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -76,7 +75,7 @@ pub unsafe extern "C" fn tb_engine_open_mmap(path: *const c_char) -> *mut TbEngi
     };
     match MmapEngine::open(path) {
         Ok(engine) => Box::into_raw(Box::new(TbEngineWrapper {
-            engine: TerraBoundEngine::Mmap(engine),
+            engine: engine.into(),
         })),
         Err(_) => std::ptr::null_mut(),
     }
@@ -94,10 +93,8 @@ pub unsafe extern "C" fn tb_engine_open_mmap_release(path: *const c_char) -> *mu
     let Ok(path) = CStr::from_ptr(path).to_str() else {
         return std::ptr::null_mut();
     };
-    match MmapEngine::open_release(path) {
-        Ok(engine) => Box::into_raw(Box::new(TbEngineWrapper {
-            engine: TerraBoundEngine::Mmap(engine),
-        })),
+    match TerraBoundEngine::open_release(path, true) {
+        Ok(engine) => Box::into_raw(Box::new(TbEngineWrapper { engine })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -240,6 +237,75 @@ pub unsafe extern "C" fn tb_json_free(result: *mut TbJson) {
     }
 }
 
+/// Attach a sharded ADM4-ADM5 extension `.fgb` file before concurrent queries begin.
+/// Returns 0 on success, -1 on null pointer, or -2 on invalid UTF-8 / load failure.
+///
+/// # Safety
+/// `engine` must be a live handle and `path` a readable NUL-terminated UTF-8 string.
+/// Must not execute concurrently with active queries on `engine`.
+#[no_mangle]
+pub unsafe extern "C" fn tb_engine_attach_extension(
+    engine: *mut TbEngineWrapper,
+    path: *const c_char,
+) -> i32 {
+    if engine.is_null() || path.is_null() {
+        return -1;
+    }
+    let Ok(path) = CStr::from_ptr(path).to_str() else {
+        return -2;
+    };
+    match (*engine).engine.attach_extension(path) {
+        Ok(_) => 0,
+        Err(_) => -2,
+    }
+}
+
+/// Discover and attach all extension `.fgb` shards inside `dir` before concurrent queries begin.
+/// Returns 0 on success, -1 on null pointer, or -2 on invalid UTF-8 / load failure.
+///
+/// # Safety
+/// `engine` must be a live handle and `dir` a readable NUL-terminated UTF-8 string.
+/// Must not execute concurrently with active queries on `engine`.
+#[no_mangle]
+pub unsafe extern "C" fn tb_engine_attach_extension_dir(
+    engine: *mut TbEngineWrapper,
+    dir: *const c_char,
+) -> i32 {
+    if engine.is_null() || dir.is_null() {
+        return -1;
+    }
+    let Ok(dir) = CStr::from_ptr(dir).to_str() else {
+        return -2;
+    };
+    match (*engine).engine.attach_extension_dir(dir) {
+        Ok(_) => 0,
+        Err(_) => -2,
+    }
+}
+
+/// Merge an `i18n` dictionary directory (`manifest.json` + `<lang>.json`) onto the engine.
+/// Returns 0 on success, -1 on null pointer, or -2 on invalid UTF-8 / verification failure.
+///
+/// # Safety
+/// `engine` must be a live handle and `dir` a readable NUL-terminated UTF-8 string.
+/// Must not execute concurrently with active queries on `engine`.
+#[no_mangle]
+pub unsafe extern "C" fn tb_engine_load_i18n_dir(
+    engine: *mut TbEngineWrapper,
+    dir: *const c_char,
+) -> i32 {
+    if engine.is_null() || dir.is_null() {
+        return -1;
+    }
+    let Ok(dir) = CStr::from_ptr(dir).to_str() else {
+        return -2;
+    };
+    match (*engine).engine.merge_i18n_dir(dir) {
+        Ok(_) => 0,
+        Err(_) => -2,
+    }
+}
+
 /// Dynamically adjust the LRU geometry cache budget in bytes for an mmap engine.
 /// Returns 0 on success, 1 if the engine is in-memory (no-op), or -1 if engine is NULL.
 ///
@@ -257,6 +323,43 @@ pub unsafe extern "C" fn tb_engine_set_cache_budget_bytes(
         0
     } else {
         1
+    }
+}
+
+/// Convert a coordinate between supported coordinate systems (`"wgs84"`, `"cgcs2000"`, `"gcj02"`, `"bd09"`).
+/// Returns 0 on success, -1 on null pointers, or -2 on invalid coordinate/coord_type.
+///
+/// # Safety
+/// `from_coord` and `to_coord` must be non-null readable NUL-terminated UTF-8 strings.
+/// `out_lon` and `out_lat` must be non-null aligned writable pointers.
+#[no_mangle]
+pub unsafe extern "C" fn tb_convert_coord(
+    lon: f64,
+    lat: f64,
+    from_coord: *const c_char,
+    to_coord: *const c_char,
+    out_lon: *mut f64,
+    out_lat: *mut f64,
+) -> i32 {
+    if from_coord.is_null() || to_coord.is_null() || out_lon.is_null() || out_lat.is_null() {
+        return -1;
+    }
+    let (Ok(from_str), Ok(to_str)) = (
+        CStr::from_ptr(from_coord).to_str(),
+        CStr::from_ptr(to_coord).to_str(),
+    ) else {
+        return -2;
+    };
+    let (Ok(from), Ok(to)) = (CoordType::parse(from_str), CoordType::parse(to_str)) else {
+        return -2;
+    };
+    match terrabound_core::convert_coord(lon, lat, from, to) {
+        Ok((x, y)) => {
+            *out_lon = x;
+            *out_lat = y;
+            0
+        }
+        Err(_) => -2,
     }
 }
 
@@ -434,6 +537,7 @@ mod tests {
                 LocalizedName::new(&name, &name),
             )),
             adm4: None,
+            adm5: None,
             bbox: geometry.bbox(),
             centroid: geometry.centroid(),
             geometry,
@@ -487,6 +591,100 @@ mod tests {
             );
             assert_eq!(bytes[0], 0);
             assert_eq!(required, 0);
+
+            // Resolve with CGCS2000 input
+            let cgcs_opts = std::ffi::CString::new(r#"{"coord_type":"cgcs2000"}"#).unwrap();
+            assert_eq!(
+                tb_resolve_json(
+                    &engine,
+                    0.5,
+                    0.5,
+                    cgcs_opts.as_ptr(),
+                    bytes.as_mut_ptr().cast(),
+                    capacity,
+                    &mut required
+                ),
+                0
+            );
+            let cgcs_res: serde_json::Value =
+                serde_json::from_slice(&bytes[..required - 1]).unwrap();
+            assert_eq!(cgcs_res["stable_id"], "long");
+
+            // Boundary query with output_coord_type = cgcs2000
+            let q_cgcs = std::ffi::CString::new(r#"{"output_coord_type":"cgcs2000"}"#).unwrap();
+            let mut b_res = std::ptr::null_mut();
+            assert_eq!(tb_boundary_json(&engine, q_cgcs.as_ptr(), &mut b_res), 0);
+            let b_json: serde_json::Value =
+                serde_json::from_slice(CStr::from_ptr(tb_json_data(b_res)).to_bytes()).unwrap();
+            assert_eq!(b_json["crs"]["properties"]["name"], "EPSG:4490");
+            assert_eq!(b_json["numberReturned"], 1);
+            tb_json_free(b_res);
+
+            // tb_convert_coord tests
+            let from_c = std::ffi::CString::new("cgcs2000").unwrap();
+            let to_c = std::ffi::CString::new("bd09").unwrap();
+            let back_c = std::ffi::CString::new("cgcs2000").unwrap();
+            let bad_c = std::ffi::CString::new("epsg3857").unwrap();
+            let (mut out_lon, mut out_lat) = (0.0, 0.0);
+            assert_eq!(
+                tb_convert_coord(
+                    116.4074,
+                    39.9042,
+                    from_c.as_ptr(),
+                    to_c.as_ptr(),
+                    &mut out_lon,
+                    &mut out_lat
+                ),
+                0
+            );
+            assert!((out_lon - 116.4074).abs() > 0.001);
+            let (mut rt_lon, mut rt_lat) = (0.0, 0.0);
+            assert_eq!(
+                tb_convert_coord(
+                    out_lon,
+                    out_lat,
+                    to_c.as_ptr(),
+                    back_c.as_ptr(),
+                    &mut rt_lon,
+                    &mut rt_lat
+                ),
+                0
+            );
+            assert!((rt_lon - 116.4074).abs() < 1e-5, "rt_lon={rt_lon}");
+            assert!((rt_lat - 39.9042).abs() < 1e-5, "rt_lat={rt_lat}");
+            assert_eq!(
+                tb_convert_coord(
+                    116.4,
+                    39.9,
+                    std::ptr::null(),
+                    to_c.as_ptr(),
+                    &mut out_lon,
+                    &mut out_lat
+                ),
+                -1
+            );
+            assert_eq!(
+                tb_convert_coord(
+                    116.4,
+                    39.9,
+                    bad_c.as_ptr(),
+                    to_c.as_ptr(),
+                    &mut out_lon,
+                    &mut out_lat
+                ),
+                -2
+            );
+            assert_eq!(
+                tb_convert_coord(
+                    200.0,
+                    39.9,
+                    from_c.as_ptr(),
+                    to_c.as_ptr(),
+                    &mut out_lon,
+                    &mut out_lat
+                ),
+                -2
+            );
         }
     }
 }

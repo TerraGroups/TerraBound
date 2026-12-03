@@ -20,6 +20,7 @@ fn feature(id: &str, adm0: &str, code: &str, x: f64, y: f64) -> FeatureRecord {
         adm2: None,
         adm3: Some(AdminUnit::new(code, LocalizedName::new(id, id)).with_identity(id, "local")),
         adm4: None,
+        adm5: None,
         bbox: geometry.bbox(),
         centroid: geometry.centroid(),
         geometry,
@@ -323,6 +324,7 @@ fn custom_adm4_roundtrip_resolve_query_dissolve_and_i18n() {
                     .with_identity(sid, "gb10114")
                     .with_local_type("Subdistrict"),
             ),
+            adm5: None,
             bbox: geometry.bbox(),
             centroid: geometry.centroid(),
             geometry,
@@ -469,6 +471,7 @@ fn strict_no_snap_in_cross_border_micro_seam_returns_disputed_area() {
                 .with_identity("CN_540530", "gb2260"),
         ),
         adm4: None,
+        adm5: None,
         bbox: cn_geom.bbox(),
         centroid: cn_geom.centroid(),
         geometry: cn_geom,
@@ -498,6 +501,7 @@ fn strict_no_snap_in_cross_border_micro_seam_returns_disputed_area() {
                 .with_identity("wof_890506121", "wof"),
         ),
         adm4: None,
+        adm5: None,
         bbox: in_geom.bbox(),
         centroid: in_geom.centroid(),
         geometry: in_geom,
@@ -538,4 +542,192 @@ fn strict_no_snap_in_cross_border_micro_seam_returns_disputed_area() {
     let single_side = mmap_engine.resolve(91.65, 27.55, &strict_opts).unwrap();
     assert_eq!(single_side.match_type, MatchType::NoMatch);
     assert_eq!(single_side.formatted_address, "未匹配到行政区划");
+}
+
+#[test]
+fn custom_adm5_roundtrip_resolve_query_dissolve_and_i18n() {
+    let dir = tempfile::tempdir().unwrap();
+    let geojson_path = dir.path().join("adm5.geojson");
+    let fgb_path = dir.path().join("adm5.fgb");
+
+    let make_village = |sid: &str, code: &str, zh: &str, en: &str, x0: f64| {
+        let geometry = MultiPolygon::new(vec![Polygon::new(
+            Ring::new(vec![
+                Point::new(x0, 22.5),
+                Point::new(x0 + 0.05, 22.5),
+                Point::new(x0 + 0.05, 22.55),
+                Point::new(x0, 22.55),
+                Point::new(x0, 22.5),
+            ]),
+            vec![],
+        )]);
+        FeatureRecord {
+            id: 1,
+            stable_id: sid.into(),
+            source_id: format!("cvb:{code}"),
+            adm0: AdminUnit::new("CN", LocalizedName::new("中国", "China"))
+                .with_identity("COUNTRY_CN", "iso3166-1"),
+            adm1: Some(
+                AdminUnit::new("440000", LocalizedName::new("广东省", "Guangdong"))
+                    .with_identity("CN_440000", "gb2260"),
+            ),
+            adm2: Some(
+                AdminUnit::new("440300", LocalizedName::new("深圳市", "Shenzhen"))
+                    .with_identity("CN_440300", "gb2260"),
+            ),
+            adm3: Some(
+                AdminUnit::new("440305", LocalizedName::new("南山区", "Nanshan District"))
+                    .with_identity("CN_440305", "gb2260"),
+            ),
+            adm4: Some(
+                AdminUnit::new(
+                    "440305007",
+                    LocalizedName::new("粤海街道", "Yuehai Subdistrict"),
+                )
+                .with_identity("CN_440305007", "gb10114")
+                .with_local_type("Subdistrict"),
+            ),
+            adm5: Some(
+                AdminUnit::new(code, LocalizedName::new(zh, en))
+                    .with_identity(sid, "gb10114")
+                    .with_local_type("Community"),
+            ),
+            bbox: geometry.bbox(),
+            centroid: geometry.centroid(),
+            geometry,
+        }
+    };
+
+    let f1 = make_village(
+        "CN_440305007001",
+        "440305007001",
+        "海珠社区居委会",
+        "Haizhu Community",
+        113.90,
+    );
+    let f2 = make_village(
+        "CN_440305007002",
+        "440305007002",
+        "蔚蓝海岸社区居委会",
+        "Weilan Haian Community",
+        113.95,
+    );
+    let mem = InMemoryEngine::from_features(vec![f1, f2]).unwrap();
+    let gj_bytes = mem.boundary_geojson(None).unwrap();
+    std::fs::write(&geojson_path, &gj_bytes).unwrap();
+
+    // Streaming GeoJSON load roundtrip -> FGB write -> mmap open
+    let streamed = InMemoryEngine::open(&geojson_path).unwrap();
+    assert_eq!(streamed.feature_count(), 2);
+    write_dataset(&streamed, &fgb_path).unwrap();
+
+    let mut mmap_engine = TerraBoundEngine::open(&fgb_path, true).unwrap();
+    let zh_pack = dir.path().join("zh.json");
+    std::fs::write(
+        &zh_pack,
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "identity_schema": 1,
+            "lang": "zh",
+            "adm0": {
+                "COUNTRY_CN": {
+                    "name": "中国",
+                    "adm1": {
+                        "CN_440000": {
+                            "name": "广东省",
+                            "adm2": {
+                                "CN_440300": {
+                                    "name": "深圳市",
+                                    "adm3": {
+                                        "CN_440305": {
+                                            "name": "南山区",
+                                            "adm4": {
+                                                "CN_440305007": {
+                                                    "name": "粤海街道",
+                                                    "adm5": {
+                                                        "CN_440305007001": { "name": "海珠社区居委会(ZH)" },
+                                                        "CN_440305007002": { "name": "蔚蓝海岸社区居委会(ZH)" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    mmap_engine.load_language_pack("zh", &zh_pack).unwrap();
+
+    let res = mmap_engine
+        .resolve(
+            113.92,
+            22.52,
+            &ResolveOptions {
+                lang: Some("zh".into()),
+                ..ResolveOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(res.match_type, MatchType::Exact);
+    assert_eq!(res.resolved_level, Some(5));
+    assert_eq!(res.stable_id.as_deref(), Some("CN_440305007001"));
+    assert_eq!(res.adm5.as_ref().unwrap().code, "440305007001");
+    assert_eq!(res.display_names["adm5"].name, "海珠社区居委会(ZH)");
+    assert_eq!(
+        res.hierarchy_codes,
+        vec![
+            "CN",
+            "440000",
+            "440300",
+            "440305",
+            "440305007",
+            "440305007001"
+        ]
+    );
+
+    for q in [
+        BoundaryQuery::by_name("海珠"),
+        BoundaryQuery::by_name("粤海街道海珠社区居委会"),
+        BoundaryQuery::default().with_adm5("440305007001"),
+    ] {
+        let fc: serde_json::Value =
+            serde_json::from_slice(&mmap_engine.boundary_geojson(Some(&q)).unwrap()).unwrap();
+        let arr = fc["features"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["properties"]["stable_id"], "CN_440305007001");
+        assert_eq!(arr[0]["properties"]["level"], 5);
+    }
+
+    // Dissolving max_level=4 merges the two adjacent adm5 villages into a single adm4 township
+    let dissolved = simplify_features(
+        streamed.features(),
+        &SimplifyOptions {
+            tolerance: 0.0,
+            max_level: Some(4),
+        },
+    )
+    .unwrap();
+    assert_eq!(dissolved.len(), 1);
+    assert_eq!(dissolved[0].resolved_level(), 4);
+    assert!(dissolved[0].adm5.is_none());
+    assert_eq!(dissolved[0].adm4.as_ref().unwrap().code, "440305007");
+
+    // Low-memory streaming FGB compilation produces an identical Schema 1 FGB without building an R-tree
+    let low_mem_fgb = dir.path().join("adm5_lowmem.fgb");
+    let compiled_count =
+        terrabound_core::compile_fgb_low_memory(&geojson_path, &low_mem_fgb).unwrap();
+    assert_eq!(compiled_count, 2);
+    let low_mem_engine = TerraBoundEngine::open(&low_mem_fgb, true).unwrap();
+    let res_low = low_mem_engine
+        .resolve(113.92, 22.52, &ResolveOptions::default())
+        .unwrap();
+    assert_eq!(res_low.resolved_level, Some(5));
+    assert_eq!(res_low.stable_id.as_deref(), Some("CN_440305007001"));
+    assert_eq!(res_low.adm5.as_ref().unwrap().code, "440305007001");
 }

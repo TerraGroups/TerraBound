@@ -1,19 +1,20 @@
 //! Builder-validated FGB metadata stays indexed; geometries are decoded on demand.
+use crate::cache::SharedGeometryCache;
+use crate::coords::parse_fgb_crs;
 use crate::engine::{
     decode_fgb_geometry, normalize_locale, validate_record_metadata, CanonicalProperties,
 };
 use crate::index::MemorySpatialIndex;
 use crate::{
-    BBox, BoundaryQuery, FeatureRecord, MatchType, MultiPolygon, Point, ResolveOptions,
+    BBox, BoundaryQuery, CoordType, FeatureRecord, MatchType, MultiPolygon, Point, ResolveOptions,
     ResolveResult, TerraBoundError,
 };
 use flatgeobuf::{ColumnType, GeometryType};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const DEFAULT_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -27,15 +28,7 @@ pub struct MmapEngineStats {
     pub cache_budget_bytes: usize,
 }
 
-#[derive(Default)]
-struct Cache {
-    entries: HashMap<usize, (Arc<FeatureRecord>, usize, u64)>,
-    lru: VecDeque<(usize, u64)>,
-    weight: usize,
-    clock: u64,
-}
-
-/// Read-only FGB queries with a fixed 64 MiB weighted geometry cache.
+/// Read-only FGB queries with a weighted geometry cache.
 /// Open reads all identities/names and file offsets, but decodes no coordinates.
 /// Requires builder-validated input; queries do not repeat geometric validity checks.
 /// Binary structure and decode bounds remain checked; errors never yield partial results.
@@ -46,31 +39,10 @@ pub struct MmapEngine {
     metadata: MemorySpatialIndex,
     locations: Vec<(u64, usize)>,
     kind: GeometryType,
-    cache: Mutex<Cache>,
-    cache_budget_bytes: AtomicUsize,
-    decodes: AtomicUsize,
+    crs: CoordType,
+    engine_id: u32,
+    cache: Arc<SharedGeometryCache>,
     language_packs: crate::language::LanguagePacks,
-}
-
-fn evict_to_budget(cache: &mut Cache, budget: usize) {
-    if budget == 0 {
-        cache.entries.clear();
-        cache.lru.clear();
-        cache.weight = 0;
-        return;
-    }
-    while cache.weight > budget {
-        let Some((key, stamp)) = cache.lru.pop_front() else {
-            break;
-        };
-        if let Some((_, _, used)) = cache.entries.get(&key) {
-            if *used == stamp {
-                if let Some((_, old_weight, _)) = cache.entries.remove(&key) {
-                    cache.weight -= old_weight;
-                }
-            }
-        }
-    }
 }
 
 fn invalid(message: impl Into<String>) -> TerraBoundError {
@@ -88,6 +60,18 @@ impl MmapEngine {
     pub fn open_with_cache_bytes(
         path: impl AsRef<Path>,
         cache_budget_bytes: usize,
+    ) -> Result<Self, TerraBoundError> {
+        Self::open_with_shared_cache(
+            path,
+            0,
+            Arc::new(SharedGeometryCache::new(cache_budget_bytes)),
+        )
+    }
+
+    pub fn open_with_shared_cache(
+        path: impl AsRef<Path>,
+        engine_id: u32,
+        cache: Arc<SharedGeometryCache>,
     ) -> Result<Self, TerraBoundError> {
         let mut options = OpenOptions::new();
         options.read(true);
@@ -110,14 +94,11 @@ impl MmapEngine {
             .get(8..index_begin)
             .ok_or_else(|| invalid("Truncated FGB header"))?;
         let header = flatgeobuf::size_prefixed_root_as_header(header_bytes).map_err(fgb_error)?;
-        if header.has_z()
-            || header.has_m()
-            || header.has_t()
-            || header.has_tm()
-            || header.crs().map(|c| c.code()) != Some(4326)
-        {
-            return Err(invalid("On-demand FGB requires XY EPSG:4326"));
+        if header.has_z() || header.has_m() || header.has_t() || header.has_tm() {
+            return Err(invalid("On-demand FGB requires XY EPSG:4326 or EPSG:4490"));
         }
+        let crs = parse_fgb_crs(header.crs())
+            .ok_or_else(|| invalid("On-demand FGB requires XY EPSG:4326 or EPSG:4490"))?;
         let version: serde_json::Value = serde_json::from_str(header.metadata().unwrap_or("{}"))?;
         if version["schema_version"] != crate::engine::SCHEMA_VERSION
             || version["identity_schema"] != crate::engine::IDENTITY_SCHEMA
@@ -242,26 +223,32 @@ impl MmapEngine {
             metadata: MemorySpatialIndex::new(records),
             locations,
             kind,
-            cache: Mutex::new(Cache::default()),
-            cache_budget_bytes: AtomicUsize::new(cache_budget_bytes),
-            decodes: AtomicUsize::new(0),
+            crs,
+            engine_id,
+            cache,
             language_packs: HashMap::new(),
         })
     }
 
+    pub fn shared_cache(&self) -> &Arc<SharedGeometryCache> {
+        &self.cache
+    }
+
     pub fn cache_budget_bytes(&self) -> usize {
-        self.cache_budget_bytes.load(Ordering::Relaxed)
+        self.cache.budget_bytes()
     }
 
     /// Dynamically updates the LRU cache weight budget (0 disables caching and clears existing entries).
     pub fn set_cache_budget_bytes(&self, bytes: usize) {
-        self.cache_budget_bytes.store(bytes, Ordering::Relaxed);
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        evict_to_budget(&mut cache, bytes);
+        self.cache.set_budget_bytes(bytes);
     }
 
     pub fn feature_count(&self) -> usize {
         self.metadata.feature_count()
+    }
+
+    pub fn crs(&self) -> CoordType {
+        self.crs
     }
 
     pub fn bounds(&self) -> Option<BBox> {
@@ -294,18 +281,10 @@ impl MmapEngine {
 
     fn load(&self, metadata: &FeatureRecord) -> Result<Arc<FeatureRecord>, TerraBoundError> {
         let i = metadata.id as usize - 1;
-        {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.clock += 1;
-            let clock = cache.clock;
-            if let Some((record, _, used)) = cache.entries.get_mut(&i) {
-                let record = Arc::clone(record);
-                *used = clock;
-                cache.lru.push_back((i, clock));
-                return Ok(record);
-            }
-        }
         let (offset, length) = self.locations[i];
+        if let Some(cached) = self.cache.get(self.engine_id, offset) {
+            return Ok(cached);
+        }
         let start = usize::try_from(offset).map_err(|_| invalid("FGB offset overflow"))?;
         let end = start
             .checked_add(length)
@@ -325,24 +304,9 @@ impl MmapEngine {
         record.centroid = geometry.centroid();
         record.geometry = geometry;
         let record = Arc::new(record);
-        self.decodes.fetch_add(1, Ordering::Relaxed);
+        self.cache.record_decode();
         let weight = length.saturating_mul(2); // Conservative cache weight; not a process RSS limit.
-        let budget = self.cache_budget_bytes.load(Ordering::Relaxed);
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((existing, _, _)) = cache.entries.get(&i) {
-            return Ok(Arc::clone(existing));
-        }
-        if budget > 0 && weight <= budget {
-            evict_to_budget(&mut cache, budget.saturating_sub(weight));
-            cache.clock += 1;
-            let clock = cache.clock;
-            cache.weight += weight;
-            cache.lru.push_back((i, clock));
-            cache
-                .entries
-                .insert(i, (Arc::clone(&record), weight, clock));
-        }
-        Ok(record)
+        Ok(self.cache.insert(self.engine_id, offset, record, weight))
     }
 
     /// One complete original-precision result, without an output size cap or partial pages.
@@ -350,13 +314,14 @@ impl MmapEngine {
         &self,
         query: Option<&BoundaryQuery>,
     ) -> Result<Vec<u8>, TerraBoundError> {
+        let out_coord = query.map_or(CoordType::Wgs84, BoundaryQuery::effective_output_coord_type);
         let selected = self.selected_metadata(query)?;
         let records: Vec<_> = selected
             .into_iter()
             .map(|m| self.load(m))
             .collect::<Result<_, _>>()?;
         let borrowed: Vec<_> = records.iter().map(Arc::as_ref).collect();
-        crate::geojson::feature_collection_bytes(&borrowed)
+        crate::geojson::feature_collection_bytes_with_coord(&borrowed, out_coord)
     }
 
     pub fn resolve(
@@ -453,14 +418,66 @@ impl MmapEngine {
         Ok(result)
     }
 
+    pub(crate) fn resolve_exact_feature(
+        &self,
+        p: Point,
+    ) -> Result<Option<Arc<FeatureRecord>>, TerraBoundError> {
+        let mut selected = self.metadata.query_point(p);
+        if p.x == -180.0 {
+            selected.extend(self.metadata.query_point(Point::new(180.0, p.y)));
+        }
+        let loaded: Vec<_> = selected
+            .into_iter()
+            .map(|m| self.load(m))
+            .collect::<Result<_, _>>()?;
+        Ok(loaded
+            .into_iter()
+            .filter(|f| {
+                f.contains_point(p) || (p.x == -180.0 && f.contains_point(Point::new(180.0, p.y)))
+            })
+            .min_by(|a, b| {
+                b.resolved_level()
+                    .cmp(&a.resolved_level())
+                    .then_with(|| a.stable_id.cmp(&b.stable_id))
+            }))
+    }
+
+    pub(crate) fn resolve_snap_feature(
+        &self,
+        p: Point,
+        threshold_meters: f64,
+    ) -> Result<Option<(Arc<FeatureRecord>, f64)>, TerraBoundError> {
+        let boxes = BBox::from_point(p).expand_conservatively_meters(threshold_meters);
+        let loaded: Vec<_> = self
+            .metadata
+            .query_bboxes(&boxes)
+            .into_iter()
+            .map(|m| self.load(m))
+            .collect::<Result<_, _>>()?;
+        Ok(
+            crate::snap::find_nearest_boundary(p, loaded.iter().map(Arc::as_ref), threshold_meters)
+                .map(|(f, d)| {
+                    (
+                        Arc::clone(loaded.iter().find(|r| r.stable_id == f.stable_id).unwrap()),
+                        d,
+                    )
+                }),
+        )
+    }
+
+    pub(crate) fn language_packs(&self) -> &crate::language::LanguagePacks {
+        &self.language_packs
+    }
+
     pub fn stats(&self) -> MmapEngineStats {
-        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (cache_entries, cache_weight_bytes, cache_budget_bytes, geometry_decodes) =
+            self.cache.stats();
         MmapEngineStats {
             features: self.locations.len(),
-            geometry_decodes: self.decodes.load(Ordering::Relaxed),
-            cache_entries: cache.entries.len(),
-            cache_weight_bytes: cache.weight,
-            cache_budget_bytes: self.cache_budget_bytes.load(Ordering::Relaxed),
+            geometry_decodes,
+            cache_entries,
+            cache_weight_bytes,
+            cache_budget_bytes,
         }
     }
 
@@ -476,12 +493,16 @@ impl MmapEngine {
         crate::language::load_i18n_dir(&mut self.language_packs, dir)
     }
 
+    pub fn merge_i18n_dir(&mut self, dir: impl AsRef<Path>) -> Result<usize, TerraBoundError> {
+        crate::language::merge_i18n_dir(&mut self.language_packs, dir)
+    }
+
     pub fn loaded_languages(&self) -> Vec<String> {
         crate::language::loaded_languages(&self.language_packs)
     }
 
     /// Discards only cached geometries. Useful for measuring first-touch query cost.
     pub fn clear_geometry_cache(&self) {
-        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Cache::default();
+        self.cache.clear();
     }
 }

@@ -19,7 +19,7 @@
 
 ---
 
-**TerraBound** is an offline-first administrative boundary reverse-geocoding and full-precision GeoJSON boundary query engine written in Rust. It resolves `(longitude, latitude)` into multi-tier hierarchies (`adm0`–`adm4`) and returns original-precision boundaries via **`InMemoryEngine`** or **`MmapEngine`** (FlatGeobuf memory-mapped lazy decoding), with Rust, CLI, HTTP, C ABI, and zero-dependency Python SDK delivery.
+**TerraBound** is an offline-first administrative boundary reverse-geocoding and full-precision GeoJSON boundary query engine written in Rust. It resolves `(longitude, latitude)` across multi-tier hierarchies (`adm0`–`adm5`, including dynamic runtime ADM4–ADM5 extensions) and `wgs84`/`cgcs2000`/`gcj02`/`bd09` coordinate systems, returning original-precision boundaries via **`InMemoryEngine`** or **`MmapEngine`** (FlatGeobuf memory-mapped lazy decoding), with Rust, CLI, HTTP, C ABI, and zero-dependency Python SDK delivery.
 
 ## Quickstart
 
@@ -44,6 +44,7 @@ All user guides, architecture benchmarks, SDK manuals, data pipeline docs, and S
   - [Overview & Behavioral Contracts (`allow_snap`, `no_match`/`ZZ`)](https://terragroups.github.io/TerraBound-Docs/docs/getting-started/overview/)
   - [Architecture & Measured Performance](https://terragroups.github.io/TerraBound-Docs/docs/engine/architecture/)
   - [FGB Compiler, Topology Audit & Packaging](https://terragroups.github.io/TerraBound-Docs/docs/engine/fgb-compiler-and-audit/)
+  - [Runtime ADM4–ADM5 Extensions](https://terragroups.github.io/TerraBound-Docs/docs/engine/extensions-adm4-adm5/)
   - [C / C++ & Python SDK Integration](https://terragroups.github.io/TerraBound-Docs/docs/sdk/guide/)
   - [Schema 1, HTTP/C ABI & Operations Reference](https://terragroups.github.io/TerraBound-Docs/docs/reference/schema/)
 - **Data & i18n Pipelines**: [`TerraBound-Data`](https://github.com/TerraGroups/TerraBound-Data) — upstream WOF / Natural Earth / HDX / Tianditu acquisition, stitching, and multi-language dictionary builds.

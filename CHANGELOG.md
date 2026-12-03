@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
+### Added
+- **Runtime ADM4–ADM5 Extensions & `.tbidx` Sidecars (`terrabound-core`, `terrabound-FGBbuilder`, `terrabound-cli`, `terrabound-server`, `terrabound-ffi`, `bindings/python`, `tools/build/`)**:
+  - Zero-scan disk-indexed FlatGeobuf extension shards (`DiskIndexedExtension`, `SharedGeometryCache`, `ExtensionLayerInfo`) with optional read-only `.tbidx` sidecar attribute indexes (`--build-sidecar-index`, `--index-fgb`, `--index-fgb-dir`) and `extensions.json` directory manifests.
+  - Three-tier Last-Wins point resolution (`adm5 > adm4 > adm3 > adm2 > adm1 > adm0`) and viewport parent suppression (`bbox` + `zoom` + `max_level=4|5`).
+  - CLI and HTTP Server flags `--extension` (repeatable) and `--extension-dir`, repeatable `--i18n` transactional merging, `/api/v1/info` `extensions` reporting, C ABI (`tb_engine_attach_extension`, `tb_engine_attach_extension_dir`, `tb_engine_load_i18n_dir`), Python SDK (`extensions=`, `extension_dir=`, `i18n_dirs=`, `attach_extension`, `attach_extension_dir`, `load_i18n_dir`), and `release.py` / `release_matrix.py` `pack --extension` staging (`data/extensions/` + `release.json` `"extensions"`).
+- **ADM5 Hierarchy Support**:
+  - Added optional `adm5` (Village/Community) tier across Schema 1 models (`FeatureRecord`, `BoundaryQuery`, `ResolveResult`), spatial resolution, GeoJSON serialization (`skip_serializing_if = "Option::is_none"`), CLI/HTTP filters, and external i18n lookup.
+- **CGCS2000 (`EPSG:4490`) & Coordinate Conversion**:
+  - Added `CoordType::Cgcs2000` (`EPSG:4490`) support in dataset compilation (`--crs cgcs2000`), point resolution, and boundary output (`--coord`, `--output-coord`, `output_coord_type`).
+  - Added standalone coordinate conversion (`wgs84`, `cgcs2000`, `gcj02`, `bd09`) via `terrabound_core::convert_coord`, CLI `convert`, HTTP `POST /api/v1/convert`, C ABI `tb_convert_coord`, and Python `TerraBoundEngine.convert_coord`.
+  - Extended `/api/v1/info` with `crs` and `coord_type` fields.
+- **Workspace Governance**:
+  - Added `AGENTS.md` enforcing strict 3-repository separation (`TerraBound`, `TerraBound-Data`, `TerraBound-Docs`).
+
+### Compatibility (vs. 1.0.0)
+- **Data, Release Bundles, C ABI (`TB_ABI_VERSION = 1`), Python SDK, HTTP API & CLI**: **Backward-compatible with `1.0.0`**. Existing `1.0.0` `.fgb` datasets, `i18n` packs, `release.json` bundles, C/C++ ABI consumers, Python callers, CLI flags, and HTTP clients continue to work without modification (`schema_version = 1`, `identity_schema = 1`, `adm5` omitted from serialized JSON when `None`, and `/api/v1/info` / C ABI additions are strictly additive).
+- **Rust Crate (`terrabound-core`) Direct Consumers**: Minor additive Rust source-level changes — `CoordType` gained the `Cgcs2000` variant, and `ResolveResult`, `BoundaryQuery`, and `FeatureRecord` gained `pub adm5: Option<...>`, which only affects downstream Rust callers performing exhaustive `match` on `CoordType` or struct-literal initialization without `..Default::default()`.
+- **Forward Compatibility Note**: New artifacts that rely on `EPSG:4490` (`.fgb`), `adm5` records, `.tbidx` sidecars, or `release.json` `"extensions"` require binaries built from `[Unreleased]` or newer and are not readable by `1.0.0` binaries.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added

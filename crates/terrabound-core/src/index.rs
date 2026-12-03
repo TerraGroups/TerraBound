@@ -28,50 +28,48 @@ pub struct MemorySpatialIndex {
     name_index: HashMap<String, Vec<usize>>,
 }
 
-fn insert_code(code_index: &mut HashMap<String, Vec<usize>>, code: &str, idx: usize) {
-    insert_name(code_index, code, idx);
-}
-
-fn insert_name(name_index: &mut HashMap<String, Vec<usize>>, name: &str, idx: usize) {
+fn emit_name_variants(name: &str, emit: &mut impl FnMut(&str)) {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return;
     }
-    let list = name_index.entry(trimmed.to_string()).or_default();
-    if !list.contains(&idx) {
-        list.push(idx);
-    }
-
+    emit(trimmed);
     let lower = trimmed.to_lowercase();
     if lower != trimmed {
-        let list_lower = name_index.entry(lower).or_default();
-        if !list_lower.contains(&idx) {
-            list_lower.push(idx);
-        }
+        emit(&lower);
     }
 }
 
-fn insert_chinese_short_name(name_index: &mut HashMap<String, Vec<usize>>, name: &str, idx: usize) {
-    if let Some(stem) = name
-        .strip_suffix("街道办事处")
-        .or_else(|| name.strip_suffix("街道"))
-    {
-        if stem.chars().count() >= 2 {
-            insert_name(name_index, stem, idx);
+fn emit_chinese_short_name(name: &str, emit: &mut impl FnMut(&str)) {
+    for suffix in &[
+        "街道办事处",
+        "社区居民委员会",
+        "社区居委会",
+        "居民委员会",
+        "村民委员会",
+        "街道",
+        "居委会",
+        "村委会",
+        "社区",
+    ] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            if stem.chars().count() >= 2 {
+                emit_name_variants(stem, emit);
+            }
+            return;
         }
-        return;
     }
     let chars: Vec<char> = name.chars().collect();
     if chars.len() > 2 {
         let last = chars[chars.len() - 1];
-        if matches!(last, '区' | '县' | '市' | '旗' | '镇' | '乡') {
+        if matches!(last, '区' | '县' | '市' | '旗' | '镇' | '乡' | '村') {
             let short_name: String = chars[..chars.len() - 1].iter().collect();
-            insert_name(name_index, &short_name, idx);
+            emit_name_variants(&short_name, emit);
         }
     }
 }
 
-fn insert_english_short_name(name_index: &mut HashMap<String, Vec<usize>>, name: &str, idx: usize) {
+fn emit_english_short_name(name: &str, emit: &mut impl FnMut(&str)) {
     for suffix in &[
         " Subdistrict",
         " Township",
@@ -83,8 +81,173 @@ fn insert_english_short_name(name_index: &mut HashMap<String, Vec<usize>>, name:
         " Town",
     ] {
         if let Some(short) = name.strip_suffix(suffix) {
-            insert_name(name_index, short, idx);
+            emit_name_variants(short, emit);
         }
+    }
+}
+
+pub(crate) fn for_each_feature_key(
+    feat: &FeatureRecord,
+    emit_code: &mut impl FnMut(&str),
+    emit_name: &mut impl FnMut(&str),
+) {
+    emit_name_variants(&feat.stable_id, emit_code);
+    if feat.adm0.code == "CN"
+        && feat.stable_id.is_ascii()
+        && feat.stable_id.starts_with("156")
+        && feat.stable_id.len() == 9
+    {
+        emit_name_variants(&feat.stable_id[3..], emit_code);
+    }
+
+    if let Some(u) = feat
+        .adm5
+        .as_ref()
+        .or(feat.adm4.as_ref())
+        .or(feat.adm3.as_ref())
+        .or(feat.adm2.as_ref())
+        .or(feat.adm1.as_ref())
+    {
+        emit_name_variants(&u.code, emit_code);
+        if feat.adm0.code == "CN" && u.code.len() == 6 && u.code.chars().all(|c| c.is_ascii_digit())
+        {
+            emit_name_variants(&format!("156{}", u.code), emit_code);
+        }
+
+        emit_name_variants(&u.name.zh, emit_name);
+        emit_chinese_short_name(&u.name.zh, emit_name);
+        emit_name_variants(&u.name.en, emit_name);
+        emit_english_short_name(&u.name.en, emit_name);
+        if let Some(local) = &u.name.local {
+            emit_name_variants(local, emit_name);
+        }
+    } else {
+        emit_name_variants(&feat.adm0.code, emit_code);
+        emit_name_variants(&feat.adm0.name.zh, emit_name);
+        emit_name_variants(&feat.adm0.name.en, emit_name);
+    }
+
+    if let (Some(a1), Some(a2), Some(a3)) = (&feat.adm1, &feat.adm2, &feat.adm3) {
+        emit_name_variants(
+            &format!("{}{}{}", a1.name.zh, a2.name.zh, a3.name.zh),
+            emit_name,
+        );
+        emit_name_variants(&format!("{}{}", a2.name.zh, a3.name.zh), emit_name);
+        emit_name_variants(&format!("{}{}", a1.name.zh, a3.name.zh), emit_name);
+    } else if let (Some(a1), Some(a3)) = (&feat.adm1, &feat.adm3) {
+        emit_name_variants(&format!("{}{}", a1.name.zh, a3.name.zh), emit_name);
+    }
+    if let Some(a4) = &feat.adm4 {
+        if let Some(a3) = &feat.adm3 {
+            emit_name_variants(&format!("{}{}", a3.name.zh, a4.name.zh), emit_name);
+            if let Some(a2) = &feat.adm2 {
+                emit_name_variants(
+                    &format!("{}{}{}", a2.name.zh, a3.name.zh, a4.name.zh),
+                    emit_name,
+                );
+                if let Some(a1) = &feat.adm1 {
+                    emit_name_variants(
+                        &format!("{}{}{}{}", a1.name.zh, a2.name.zh, a3.name.zh, a4.name.zh),
+                        emit_name,
+                    );
+                }
+            }
+        } else if let Some(a2) = &feat.adm2 {
+            emit_name_variants(&format!("{}{}", a2.name.zh, a4.name.zh), emit_name);
+        }
+    }
+    if let Some(a5) = &feat.adm5 {
+        if let Some(a4) = &feat.adm4 {
+            emit_name_variants(&format!("{}{}", a4.name.zh, a5.name.zh), emit_name);
+            if let Some(a3) = &feat.adm3 {
+                emit_name_variants(
+                    &format!("{}{}{}", a3.name.zh, a4.name.zh, a5.name.zh),
+                    emit_name,
+                );
+            }
+        } else if let Some(a3) = &feat.adm3 {
+            emit_name_variants(&format!("{}{}", a3.name.zh, a5.name.zh), emit_name);
+        }
+    }
+}
+
+pub(crate) fn feature_matches_query_without_name(
+    f: &FeatureRecord,
+    query: &BoundaryQuery,
+    normalized_bbox: Option<&BBox>,
+) -> bool {
+    let matches = |unit: &crate::model::AdminUnit, text: &str| {
+        let text = text.trim();
+        unit.code == text || unit.name.zh.contains(text) || unit.name.en.eq_ignore_ascii_case(text)
+    };
+    query
+        .stable_id
+        .as_ref()
+        .is_none_or(|sid| f.stable_id == sid.trim())
+        && query.code.as_ref().is_none_or(|code| {
+            let needle = code.trim();
+            f.primary_code().eq_ignore_ascii_case(needle)
+                || f.stable_id.eq_ignore_ascii_case(needle)
+                || (f.adm0.code == "CN"
+                    && ((f.primary_code().len() == 6
+                        && format!("156{}", f.primary_code()) == needle)
+                        || (f.stable_id.starts_with("156")
+                            && f.stable_id.len() == 9
+                            && &f.stable_id[3..] == needle)))
+        })
+        && query
+            .adm0
+            .as_ref()
+            .is_none_or(|c| f.adm0.code.eq_ignore_ascii_case(c.trim()))
+        && query
+            .code_scheme
+            .as_ref()
+            .is_none_or(|s| f.primary_scheme() == s.trim())
+        && query
+            .adm1
+            .as_ref()
+            .is_none_or(|p| f.adm1.as_ref().is_some_and(|u| matches(u, p)))
+        && query
+            .adm2
+            .as_ref()
+            .is_none_or(|c| f.adm2.as_ref().is_some_and(|u| matches(u, c)))
+        && query
+            .adm3
+            .as_ref()
+            .is_none_or(|d| f.adm3.as_ref().is_some_and(|u| matches(u, d)))
+        && query
+            .adm4
+            .as_ref()
+            .is_none_or(|t| f.adm4.as_ref().is_some_and(|u| matches(u, t)))
+        && query
+            .adm5
+            .as_ref()
+            .is_none_or(|v| f.adm5.as_ref().is_some_and(|u| matches(u, v)))
+        && normalized_bbox
+            .as_ref()
+            .is_none_or(|b| f.bbox.intersects(b))
+        && query.max_level.is_none_or(|lvl| f.resolved_level() <= lvl)
+}
+
+pub(crate) fn feature_matches_name(f: &FeatureRecord, name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    let mut matched = false;
+    for_each_feature_key(f, &mut |_| {}, &mut |key| {
+        if key == trimmed || key == lower {
+            matched = true;
+        }
+    });
+    matched
+}
+
+fn push_unique(map: &mut HashMap<String, Vec<usize>>, key: &str, idx: usize) {
+    let list = map.entry(key.to_string()).or_default();
+    if !list.contains(&idx) {
+        list.push(idx);
     }
 }
 
@@ -109,89 +272,12 @@ impl MemorySpatialIndex {
                 None => total_bbox = Some(feat.bbox),
             }
 
-            // Index exact stable_id and administrative codes
             stable_id_index.insert(feat.stable_id.clone(), idx);
-            insert_code(&mut code_index, &feat.stable_id, idx);
-            if feat.adm0.code == "CN"
-                && feat.stable_id.is_ascii()
-                && feat.stable_id.starts_with("156")
-                && feat.stable_id.len() == 9
-            {
-                insert_code(&mut code_index, &feat.stable_id[3..], idx);
-            }
-
-            if let Some(u) = feat
-                .adm4
-                .as_ref()
-                .or(feat.adm3.as_ref())
-                .or(feat.adm2.as_ref())
-                .or(feat.adm1.as_ref())
-            {
-                insert_code(&mut code_index, &u.code, idx);
-                if feat.adm0.code == "CN"
-                    && u.code.len() == 6
-                    && u.code.chars().all(|c| c.is_ascii_digit())
-                {
-                    insert_code(&mut code_index, &format!("156{}", u.code), idx);
-                }
-
-                insert_name(&mut name_index, &u.name.zh, idx);
-                insert_chinese_short_name(&mut name_index, &u.name.zh, idx);
-                insert_name(&mut name_index, &u.name.en, idx);
-                insert_english_short_name(&mut name_index, &u.name.en, idx);
-                if let Some(local) = &u.name.local {
-                    insert_name(&mut name_index, local, idx);
-                }
-            } else {
-                insert_code(&mut code_index, &feat.adm0.code, idx);
-                insert_name(&mut name_index, &feat.adm0.name.zh, idx);
-                insert_name(&mut name_index, &feat.adm0.name.en, idx);
-            }
-
-            // Index combined hierarchical names for disambiguation
-            if let (Some(a1), Some(a2), Some(a3)) = (&feat.adm1, &feat.adm2, &feat.adm3) {
-                let full = format!("{}{}{}", a1.name.zh, a2.name.zh, a3.name.zh);
-                insert_name(&mut name_index, &full, idx);
-                let a23 = format!("{}{}", a2.name.zh, a3.name.zh);
-                insert_name(&mut name_index, &a23, idx);
-                let a13 = format!("{}{}", a1.name.zh, a3.name.zh);
-                insert_name(&mut name_index, &a13, idx);
-            } else if let (Some(a1), Some(a3)) = (&feat.adm1, &feat.adm3) {
-                let a13 = format!("{}{}", a1.name.zh, a3.name.zh);
-                insert_name(&mut name_index, &a13, idx);
-            }
-            if let Some(a4) = &feat.adm4 {
-                if let Some(a3) = &feat.adm3 {
-                    insert_name(
-                        &mut name_index,
-                        &format!("{}{}", a3.name.zh, a4.name.zh),
-                        idx,
-                    );
-                    if let Some(a2) = &feat.adm2 {
-                        insert_name(
-                            &mut name_index,
-                            &format!("{}{}{}", a2.name.zh, a3.name.zh, a4.name.zh),
-                            idx,
-                        );
-                        if let Some(a1) = &feat.adm1 {
-                            insert_name(
-                                &mut name_index,
-                                &format!(
-                                    "{}{}{}{}",
-                                    a1.name.zh, a2.name.zh, a3.name.zh, a4.name.zh
-                                ),
-                                idx,
-                            );
-                        }
-                    }
-                } else if let Some(a2) = &feat.adm2 {
-                    insert_name(
-                        &mut name_index,
-                        &format!("{}{}", a2.name.zh, a4.name.zh),
-                        idx,
-                    );
-                }
-            }
+            for_each_feature_key(
+                feat,
+                &mut |code| push_unique(&mut code_index, code, idx),
+                &mut |name| push_unique(&mut name_index, name, idx),
+            );
         }
 
         let rtree = RTree::bulk_load(items);
@@ -253,6 +339,10 @@ impl MemorySpatialIndex {
         if query.validate().is_err() {
             return Vec::new();
         }
+        let normalized_bbox = match query.normalized_bbox() {
+            Ok(bbox) => bbox,
+            Err(_) => return Vec::new(),
+        };
         let mut candidates: Vec<_> = if let Some(stable_id) = &query.stable_id {
             self.stable_id_index
                 .get(stable_id.trim())
@@ -268,7 +358,7 @@ impl MemorySpatialIndex {
                 .collect()
         } else if let Some(name) = &query.name {
             self.get_by_name(name)
-        } else if let Some(bbox) = &query.bbox {
+        } else if let Some(bbox) = &normalized_bbox {
             self.query_bbox(bbox)
         } else {
             self.features.iter().collect()
@@ -279,57 +369,11 @@ impl MemorySpatialIndex {
                 .map(|f| f.stable_id.as_str())
                 .collect::<std::collections::HashSet<_>>()
         });
-        let matches = |unit: &crate::model::AdminUnit, text: &str| {
-            let text = text.trim();
-            unit.code == text
-                || unit.name.zh.contains(text)
-                || unit.name.en.eq_ignore_ascii_case(text)
-        };
         candidates.retain(|f| {
-            query
-                .stable_id
+            named
                 .as_ref()
-                .is_none_or(|sid| f.stable_id == sid.trim())
-                && query.code.as_ref().is_none_or(|code| {
-                    let needle = code.trim();
-                    f.primary_code().eq_ignore_ascii_case(needle)
-                        || f.stable_id.eq_ignore_ascii_case(needle)
-                        || (f.adm0.code == "CN"
-                            && ((f.primary_code().len() == 6
-                                && format!("156{}", f.primary_code()) == needle)
-                                || (f.stable_id.starts_with("156")
-                                    && f.stable_id.len() == 9
-                                    && &f.stable_id[3..] == needle)))
-                })
-                && query
-                    .adm0
-                    .as_ref()
-                    .is_none_or(|c| f.adm0.code.eq_ignore_ascii_case(c.trim()))
-                && query
-                    .code_scheme
-                    .as_ref()
-                    .is_none_or(|s| f.primary_scheme() == s.trim())
-                && named
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(f.stable_id.as_str()))
-                && query
-                    .adm1
-                    .as_ref()
-                    .is_none_or(|p| f.adm1.as_ref().is_some_and(|u| matches(u, p)))
-                && query
-                    .adm2
-                    .as_ref()
-                    .is_none_or(|c| f.adm2.as_ref().is_some_and(|u| matches(u, c)))
-                && query
-                    .adm3
-                    .as_ref()
-                    .is_none_or(|d| f.adm3.as_ref().is_some_and(|u| matches(u, d)))
-                && query
-                    .adm4
-                    .as_ref()
-                    .is_none_or(|t| f.adm4.as_ref().is_some_and(|u| matches(u, t)))
-                && query.bbox.as_ref().is_none_or(|b| f.bbox.intersects(b))
-                && query.max_level.is_none_or(|lvl| f.resolved_level() <= lvl)
+                .is_none_or(|ids| ids.contains(f.stable_id.as_str()))
+                && feature_matches_query_without_name(f, query, normalized_bbox.as_ref())
         });
         candidates.sort_by(|a, b| a.stable_id.cmp(&b.stable_id));
         candidates

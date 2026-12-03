@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "terrabound"
-version = "1.0.0"
+version = "1.1.0"
 description = "Python ctypes wrapper for the TerraBound C ABI 1 offline administrative boundary engine"
 readme = "README.md"
 requires-python = ">=3.9"

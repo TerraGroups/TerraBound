@@ -88,6 +88,21 @@ pub(crate) fn verify_release(path: &Path) -> Result<serde_json::Value, TerraBoun
             }
         }
     }
+    if let Some(extensions_val) = manifest.get("extensions") {
+        if !extensions_val.is_null() {
+            let extensions = extensions_val
+                .as_array()
+                .ok_or_else(|| error("extensions must be an array"))?;
+            for entry in extensions {
+                let name = entry
+                    .as_str()
+                    .ok_or_else(|| error("invalid extension path"))?;
+                if !files.contains_key(name) {
+                    return Err(error("extension file not in ledger"));
+                }
+            }
+        }
+    }
     Ok(manifest)
 }
 

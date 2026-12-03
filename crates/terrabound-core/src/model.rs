@@ -184,6 +184,9 @@ pub struct ResolveResult {
     /// Admin Level 4 (Fourth-order division: Township, Subdistrict, Localadmin, Commune)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adm4: Option<AdminUnit>,
+    /// Admin Level 5 (Fifth-order division: Village, Community, Neighborhood)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adm5: Option<AdminUnit>,
     /// Full hierarchy administrative codes chain (e.g. ["CN", "440000", "440300", "440305"])
     pub hierarchy_codes: Vec<String>,
     /// Distance snapped in meters (if match_type is NearestSnap)
@@ -208,6 +211,7 @@ impl ResolveResult {
             adm2: None,
             adm3: None,
             adm4: None,
+            adm5: None,
             hierarchy_codes: vec![],
             snap_distance_meters: None,
             latency_us,
@@ -250,13 +254,25 @@ pub struct BoundaryQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adm4: Option<String>,
 
+    /// Optional ADM5 filter for disambiguation
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adm5: Option<String>,
+
     /// Optional viewport bounding box filter (`[min_lon, min_lat, max_lon, max_lat]`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<BBox>,
 
-    /// Optional maximum administrative level filter (`0` = ADM0 .. `4` = ADM4)
+    /// Optional maximum administrative level filter (`0` = ADM0 .. `5` = ADM5)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_level: Option<u8>,
+
+    /// Coordinate system of input `bbox` filter (defaults to `wgs84`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coord_type: Option<CoordType>,
+
+    /// Target coordinate system for exported geometry/bbox/centroid (defaults to `wgs84`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_coord_type: Option<CoordType>,
 }
 
 impl BoundaryQuery {
@@ -271,6 +287,7 @@ impl BoundaryQuery {
             &self.adm2,
             &self.adm3,
             &self.adm4,
+            &self.adm5,
         ]
         .iter()
         .all(|field| field.is_none())
@@ -287,6 +304,7 @@ impl BoundaryQuery {
             &self.adm2,
             &self.adm3,
             &self.adm4,
+            &self.adm5,
             &self.adm0,
             &self.code_scheme,
         ];
@@ -300,28 +318,11 @@ impl BoundaryQuery {
                     .into(),
             ));
         }
-        if let Some(bbox) = self.bbox {
-            if !bbox.min_x.is_finite()
-                || !bbox.min_y.is_finite()
-                || !bbox.max_x.is_finite()
-                || !bbox.max_y.is_finite()
-                || bbox.min_x < -180.0
-                || bbox.max_x > 180.0
-                || bbox.min_x > bbox.max_x
-                || bbox.min_y < -90.0
-                || bbox.max_y > 90.0
-                || bbox.min_y > bbox.max_y
-            {
-                return Err(TerraBoundError::InvalidOption(
-                    "Invalid bbox: expected finite [min_lon, min_lat, max_lon, max_lat] within WGS84 bounds"
-                        .into(),
-                ));
-            }
-        }
+        self.normalized_bbox()?;
         if let Some(max_level) = self.max_level {
-            if max_level > 4 {
+            if max_level > 5 {
                 return Err(TerraBoundError::InvalidOption(format!(
-                    "Invalid max_level {max_level}: expected 0..=4"
+                    "Invalid max_level {max_level}: expected 0..=5"
                 )));
             }
         }
@@ -368,6 +369,11 @@ impl BoundaryQuery {
         self
     }
 
+    pub fn with_adm5(mut self, adm5: impl Into<String>) -> Self {
+        self.adm5 = Some(adm5.into());
+        self
+    }
+
     pub fn with_bbox(mut self, bbox: BBox) -> Self {
         self.bbox = Some(bbox);
         self
@@ -376,6 +382,33 @@ impl BoundaryQuery {
     pub fn with_max_level(mut self, max_level: u8) -> Self {
         self.max_level = Some(max_level);
         self
+    }
+
+    pub fn with_coord_type(mut self, coord_type: CoordType) -> Self {
+        self.coord_type = Some(coord_type);
+        self
+    }
+
+    pub fn with_output_coord_type(mut self, coord_type: CoordType) -> Self {
+        self.output_coord_type = Some(coord_type);
+        self
+    }
+
+    pub fn effective_input_coord_type(&self) -> CoordType {
+        self.coord_type.unwrap_or_default()
+    }
+
+    pub fn effective_output_coord_type(&self) -> CoordType {
+        self.output_coord_type.unwrap_or_default()
+    }
+
+    pub fn normalized_bbox(&self) -> Result<Option<BBox>, TerraBoundError> {
+        self.bbox
+            .map(|bbox| {
+                crate::coords::normalize_bbox_to_wgs84(bbox, self.effective_input_coord_type())
+                    .map_err(|e| TerraBoundError::InvalidOption(e.to_string()))
+            })
+            .transpose()
     }
 }
 
@@ -390,6 +423,8 @@ pub struct FeatureRecord {
     pub adm2: Option<AdminUnit>,
     pub adm3: Option<AdminUnit>,
     pub adm4: Option<AdminUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adm5: Option<AdminUnit>,
     pub bbox: BBox,
     pub geometry: MultiPolygon,
     pub centroid: Point,
@@ -404,7 +439,9 @@ impl FeatureRecord {
     }
 
     pub fn resolved_level(&self) -> u8 {
-        if self.adm4.is_some() {
+        if self.adm5.is_some() {
+            5
+        } else if self.adm4.is_some() {
             4
         } else if self.adm3.is_some() {
             3
@@ -424,6 +461,7 @@ impl FeatureRecord {
             self.adm2.as_ref(),
             self.adm3.as_ref(),
             self.adm4.as_ref(),
+            self.adm5.as_ref(),
         )
     }
 
@@ -434,11 +472,14 @@ impl FeatureRecord {
             self.adm2.as_ref(),
             self.adm3.as_ref(),
             self.adm4.as_ref(),
+            self.adm5.as_ref(),
         )
     }
 
     pub fn primary_code(&self) -> &str {
-        if let Some(u) = &self.adm4 {
+        if let Some(u) = &self.adm5 {
+            &u.code
+        } else if let Some(u) = &self.adm4 {
             &u.code
         } else if let Some(u) = &self.adm3 {
             &u.code
@@ -455,8 +496,9 @@ impl FeatureRecord {
 
     pub fn primary_scheme(&self) -> &str {
         &self
-            .adm4
+            .adm5
             .as_ref()
+            .or(self.adm4.as_ref())
             .or(self.adm3.as_ref())
             .or(self.adm2.as_ref())
             .or(self.adm1.as_ref())
@@ -465,7 +507,9 @@ impl FeatureRecord {
     }
 
     pub fn primary_name(&self) -> &LocalizedName {
-        if let Some(u) = &self.adm4 {
+        if let Some(u) = &self.adm5 {
+            &u.name
+        } else if let Some(u) = &self.adm4 {
             &u.name
         } else if let Some(u) = &self.adm3 {
             &u.name
@@ -480,35 +524,27 @@ impl FeatureRecord {
 
     /// Serializes this feature to a standard GeoJSON Feature (RFC 7946)
     pub fn to_geojson_feature(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "Feature",
-            "id": self.stable_id,
-            "bbox": self.bbox.to_geojson_bbox(),
-            "properties": {
-                "schema_version": 1,
-                "id": self.id,
-                "stable_id": self.stable_id,
-                "source_id": self.source_id,
-                "code": self.primary_code(),
-                "name": self.primary_name().zh,
-                "name_en": self.primary_name().en,
-                "level": self.resolved_level(),
-                "formatted_address": self.formatted_address_zh(),
-                "formatted_address_en": self.formatted_address_en(),
-                "adm0": self.adm0,
-                "adm1": self.adm1,
-                "adm2": self.adm2,
-                "adm3": self.adm3,
-                "adm4": self.adm4,
-                "centroid": self.centroid.to_geojson_coords()
-            },
-            "geometry": self.geometry.to_geojson_value()
-        })
+        self.to_geojson_feature_with_coord(CoordType::Wgs84)
+    }
+
+    /// Serializes this feature to a GeoJSON Feature in the requested coordinate system.
+    /// Emits `"crs": {"type": "name", "properties": {"name": "EPSG:4490"}}` only for CGCS2000.
+    pub fn to_geojson_feature_with_coord(&self, coord_type: CoordType) -> serde_json::Value {
+        serde_json::to_value(
+            crate::geojson::Feature::with_coord_type(self, coord_type)
+                .with_top_level_crs(coord_type),
+        )
+        .expect("Feature serialization must succeed")
     }
 
     /// Serializes this feature geometry directly to a GeoJSON Geometry
     pub fn to_geojson_geometry(&self) -> serde_json::Value {
-        self.geometry.to_geojson_value()
+        self.to_geojson_geometry_with_coord(CoordType::Wgs84)
+    }
+
+    /// Serializes this feature geometry directly to a GeoJSON Geometry in the requested coordinate system
+    pub fn to_geojson_geometry_with_coord(&self, coord_type: CoordType) -> serde_json::Value {
+        crate::geojson::geometry_to_geojson_value(&self.geometry, coord_type)
     }
 
     pub fn to_resolve_result(
@@ -534,6 +570,7 @@ impl FeatureRecord {
             ("adm2", self.adm2.as_ref()),
             ("adm3", self.adm3.as_ref()),
             ("adm4", self.adm4.as_ref()),
+            ("adm5", self.adm5.as_ref()),
         ];
         let lang = target_lang.unwrap_or("zh");
         let mut display_names = std::collections::BTreeMap::new();
@@ -592,6 +629,7 @@ impl FeatureRecord {
             adm2: self.adm2.clone(),
             adm3: self.adm3.clone(),
             adm4: self.adm4.clone(),
+            adm5: self.adm5.clone(),
             hierarchy_codes,
             snap_distance_meters: snap_dist,
             latency_us,
@@ -653,6 +691,7 @@ impl FeatureRecord {
             adm2: None,
             adm3: None,
             adm4: None,
+            adm5: None,
             hierarchy_codes: vec![],
             snap_distance_meters: Some(dist_meters),
             latency_us,
@@ -666,6 +705,7 @@ fn format_address_zh(
     adm2: Option<&AdminUnit>,
     adm3: Option<&AdminUnit>,
     adm4: Option<&AdminUnit>,
+    adm5: Option<&AdminUnit>,
 ) -> String {
     let mut parts = Vec::new();
     if adm0.code == "CN" {
@@ -683,10 +723,13 @@ fn format_address_zh(
         if let Some(u) = adm4 {
             parts.push(u.name.zh.as_str());
         }
+        if let Some(u) = adm5 {
+            parts.push(u.name.zh.as_str());
+        }
         format!("中国{}", parts.join(""))
     } else {
         parts.push(adm0.name.zh.as_str());
-        for u in [adm1, adm2, adm3, adm4].into_iter().flatten() {
+        for u in [adm1, adm2, adm3, adm4, adm5].into_iter().flatten() {
             parts.push(u.name.zh.as_str());
         }
         parts.join(" ")
@@ -699,8 +742,12 @@ fn format_address_en(
     adm2: Option<&AdminUnit>,
     adm3: Option<&AdminUnit>,
     adm4: Option<&AdminUnit>,
+    adm5: Option<&AdminUnit>,
 ) -> String {
     let mut parts = Vec::new();
+    if let Some(u) = adm5 {
+        parts.push(u.name.en.as_str());
+    }
     if let Some(u) = adm4 {
         parts.push(u.name.en.as_str());
     }
@@ -732,12 +779,35 @@ pub struct LoadDiagnostics {
 pub fn features_to_geojson_collection<'a>(
     features: impl IntoIterator<Item = &'a FeatureRecord>,
 ) -> serde_json::Value {
+    features_to_geojson_collection_with_coord(features, CoordType::Wgs84)
+}
+
+/// Serializes an iterator of FeatureRecord references into a GeoJSON FeatureCollection
+/// in the requested coordinate system. Emits `"crs"` only for CGCS2000 (`EPSG:4490`).
+pub fn features_to_geojson_collection_with_coord<'a>(
+    features: impl IntoIterator<Item = &'a FeatureRecord>,
+    coord_type: CoordType,
+) -> serde_json::Value {
     let feat_values: Vec<serde_json::Value> = features
         .into_iter()
-        .map(|f| f.to_geojson_feature())
+        .map(|f| {
+            serde_json::to_value(crate::geojson::Feature::with_coord_type(f, coord_type))
+                .expect("Feature serialization must succeed")
+        })
         .collect();
-    serde_json::json!({
-        "type": "FeatureCollection",
-        "features": feat_values
-    })
+    if let Some(crs_name) = coord_type.geojson_crs_name() {
+        serde_json::json!({
+            "type": "FeatureCollection",
+            "crs": {
+                "type": "name",
+                "properties": { "name": crs_name }
+            },
+            "features": feat_values
+        })
+    } else {
+        serde_json::json!({
+            "type": "FeatureCollection",
+            "features": feat_values
+        })
+    }
 }

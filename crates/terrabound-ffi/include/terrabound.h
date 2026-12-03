@@ -39,7 +39,7 @@ int32_t tb_resolve_json(const tb_engine_t *engine, double lon, double lat,
     const char *options, char *output, size_t capacity, size_t *required);
 /*
  * One synchronous call returns COMPLETE original-precision boundaries selected by
- * UTF-8 BoundaryQuery JSON using stable_id/adm0/code_scheme/code/name/adm1/adm2/adm3/adm4/bbox/max_level,
+ * UTF-8 BoundaryQuery JSON using stable_id/adm0/code_scheme/code/name/adm1/adm2/adm3/adm4/adm5/bbox/max_level/coord_type/output_coord_type,
  * including all selected components and holes, without streaming or detail layers.
  * NULL or {} explicitly selects a whole-dataset export. Unknown/blank filters fail.
  * Complete query results do not require eager loading of all dataset geometries.
@@ -59,11 +59,34 @@ size_t tb_json_length(const tb_json_t *result);
 /* Free exactly once, with this function only. NULL is allowed. */
 void tb_json_free(tb_json_t *result);
 /*
+ * Attach a read-only ADM4-ADM5 extension `.fgb` shard (and optional `.tbidx` sidecar)
+ * before running concurrent queries. Must not run concurrently with active queries.
+ * Returns 0 on success, -1 on invalid pointer, or -2 on load/verification error.
+ */
+int32_t tb_engine_attach_extension(tb_engine_t *engine, const char *path);
+/*
+ * Discover and attach all extension `.fgb` shards inside `dir` (respects `extensions.json` if present)
+ * before running concurrent queries. Returns 0 on success, -1 on invalid pointer, or -2 on error.
+ */
+int32_t tb_engine_attach_extension_dir(tb_engine_t *engine, const char *dir);
+/*
+ * Load or merge an `i18n` dictionary directory (`manifest.json` + `<lang>.json`) onto the engine
+ * before running concurrent queries. Returns 0 on success, -1 on invalid pointer, or -2 on error.
+ */
+int32_t tb_engine_load_i18n_dir(tb_engine_t *engine, const char *dir);
+/*
  * Dynamically adjust the LRU geometry cache budget (in bytes) for an mmap engine.
  * Setting bytes=0 clears and disables the cache.
  * Returns 0 on success, 1 if the engine is in-memory (no-op), or -1 if engine is NULL.
  */
 int32_t tb_engine_set_cache_budget_bytes(const tb_engine_t *engine, size_t bytes);
+/*
+ * Convert (lon, lat) between supported coordinate systems ("wgs84", "cgcs2000", "gcj02", "bd09").
+ * 0=success; -1=invalid pointer contract; -2=invalid coordinate or coord_type.
+ */
+int32_t tb_convert_coord(double lon, double lat,
+    const char *from_coord, const char *to_coord,
+    double *out_lon, double *out_lat);
 /* Close once, only after all queries finish. NULL is allowed. */
 void tb_engine_close(tb_engine_t *engine);
 /* Static library-owned UTF-8 string; do not free. */

@@ -80,6 +80,19 @@ impl BBox {
             && self.max_y >= other.min_y
     }
 
+    /// Splits a normalized bounding box across the antimeridian (`min_x > max_x`) into 1 or 2 boxes.
+    #[inline]
+    pub fn split_antimeridian(&self) -> Vec<BBox> {
+        if self.min_x <= self.max_x {
+            vec![*self]
+        } else {
+            vec![
+                BBox::new(self.min_x, self.min_y, 180.0, self.max_y),
+                BBox::new(-180.0, self.min_y, self.max_x, self.max_y),
+            ]
+        }
+    }
+
     pub fn expand_to_include(&mut self, p: Point) {
         if p.x < self.min_x {
             self.min_x = p.x;

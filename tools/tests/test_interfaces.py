@@ -1,5 +1,6 @@
 """Real process checks. Run cargo build --workspace --offline before this suite."""
 import copy
+import hashlib
 import json
 import math
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -198,6 +200,25 @@ class InterfaceTests(unittest.TestCase):
                 self.assertEqual(consumed.returncode,0,consumed.stdout+consumed.stderr)
                 self.assertIn("ABI 1 consumer passed",consumed.stdout)
 
+            # Verify runtime ADM4/ADM5 extension attachment and i18n merging via C and C++ ABI
+            abi_ext_root = folder / "abi_extensions"
+            abi_fixtures = self._prepare_extension_fixtures(abi_ext_root, adm5_zh_name="CN_440305007001_ZH")
+            for language in ("TC", "TP"):
+                executable = folder / (language + ".exe")
+                consumed = run(
+                    [
+                        executable,
+                        abi_fixtures["base_fgb"],
+                        "on-demand",
+                        abi_fixtures["ext_dir"],
+                        abi_fixtures["adm5_fgb"],
+                        abi_fixtures["i18n_zh"],
+                    ],
+                    env=environment,
+                )
+                self.assertEqual(consumed.returncode, 0, consumed.stdout + consumed.stderr)
+                self.assertIn("ABI 1 extension consumer passed", consumed.stdout)
+
             # Also compile and run the public standalone examples/sdk/sdk_example.c against sample.fgb & sample.geojson
             public_c = ROOT / "examples/sdk/sdk_example.c"
             pub_exe = folder / "sdk_example.exe"
@@ -324,6 +345,273 @@ class InterfaceTests(unittest.TestCase):
                     srv.kill()
                     srv.wait(timeout=3)
                 srv.communicate()
+
+    def test_cgcs2000_cli_builder_and_http_roundtrip(self):
+        cli = BIN / ("terrabound-cli" + SUFFIX)
+        builder = BIN / ("terrabound-FGBbuilder" + SUFFIX)
+        server_bin = BIN / ("terrabound-server" + SUFFIX)
+
+        with tempfile.TemporaryDirectory(prefix="TerraBound CGCS2000 ") as temporary:
+            root = Path(temporary)
+            cgcs_fgb = root / "cgcs2000.fgb"
+            built = run([builder, "--input", FIXTURE, "--output", cgcs_fgb, "--crs", "cgcs2000"])
+            self.assertEqual(built.returncode, 0, built.stderr)
+
+            info = run([cli, "info", "--data", cgcs_fgb])
+            self.assertEqual(info.returncode, 0, info.stderr)
+            self.assertIn("EPSG:4490", info.stdout)
+
+            resolved = run([cli, "resolve", "--data", cgcs_fgb, "--lon", "0.5", "--lat", "0.5", "--coord", "cgcs2000", "--json"])
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
+            self.assertEqual(json.loads(resolved.stdout)["stable_id"], "sample_district")
+
+            exported = run([cli, "boundary", "--data", cgcs_fgb, "--code", "test-1", "--output-coord", "cgcs2000", "--geojson"])
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            exported_json = json.loads(exported.stdout)
+            self.assertEqual(exported_json["crs"]["properties"]["name"], "EPSG:4490")
+
+            converted = run([cli, "convert", "--lon", "116.4074", "--lat", "39.9042", "--from", "cgcs2000", "--to", "gcj02", "--json"])
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            conv_json = json.loads(converted.stdout)
+            self.assertEqual(conv_json["coord_type"], "gcj02")
+            self.assertGreater(abs(conv_json["longitude"] - 116.4074), 0.001)
+
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            srv = subprocess.Popen(
+                [str(server_bin), "--data", str(cgcs_fgb), "--mode", "mmap", "--port", str(port)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=FLAGS,
+            )
+            try:
+                base = f"http://127.0.0.1:{port}"
+                deadline = time.monotonic() + 8
+                while True:
+                    try:
+                        if self.http.get(base + "/health", timeout=0.3).ok:
+                            break
+                    except requests.RequestException:
+                        pass
+                    if srv.poll() is not None or time.monotonic() > deadline:
+                        self.fail("CGCS2000 server did not become ready")
+                    time.sleep(0.025)
+
+                http_info = self.http.get(base + "/api/v1/info", timeout=2).json()["data"]
+                self.assertEqual(http_info["crs"], "EPSG:4490")
+                self.assertEqual(http_info["coord_type"], "cgcs2000")
+
+                http_conv = self.http.post(
+                    base + "/api/v1/convert",
+                    json={"longitude": 116.4074, "latitude": 39.9042, "from": "cgcs2000", "to": "bd09"},
+                    timeout=2,
+                )
+                self.assertEqual(http_conv.status_code, 200)
+                self.assertEqual(http_conv.json()["data"]["coord_type"], "bd09")
+
+                http_boundary = self.http.get(base + "/api/v1/boundary?output_coord_type=cgcs2000", timeout=2)
+                self.assertEqual(http_boundary.status_code, 200)
+                self.assertEqual(http_boundary.headers["x-terrabound-coord-type"], "cgcs2000")
+                self.assertEqual(http_boundary.json()["crs"]["properties"]["name"], "EPSG:4490")
+            finally:
+                srv.terminate()
+                try:
+                    srv.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    srv.kill()
+                    srv.wait(timeout=3)
+                srv.communicate()
+
+    def _prepare_extension_fixtures(self, root: Path, *, adm5_zh_name: str = "海珠社区(ZH)") -> dict[str, Path]:
+        builder = BIN / ("terrabound-FGBbuilder" + SUFFIX)
+
+        def write_gj(path: Path, features: list[dict]) -> None:
+            path.write_text(
+                json.dumps({"type": "FeatureCollection", "features": features}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+        def write_i18n(i18n_dir: Path, lang: str, adm0_tree: dict) -> None:
+            i18n_dir.mkdir(parents=True, exist_ok=True)
+            pack_path = i18n_dir / f"{lang}.json"
+            data = json.dumps(
+                {"schema_version": 1, "identity_schema": 1, "lang": lang, "adm0": adm0_tree},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            pack_path.write_bytes(data)
+            (i18n_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "identity_schema": 1,
+                        "languages": {
+                            lang: {
+                                "file": pack_path.name,
+                                "sha256": hashlib.sha256(data).hexdigest(),
+                                "size_bytes": len(data),
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        def make_feat(sid: str, adm3_sid: str, adm3_code: str, adm4=None, adm5=None, coords=None):
+            x0, y0, x1, y1 = coords
+            return {
+                "type": "Feature",
+                "id": sid,
+                "properties": {
+                    "schema_version": 1,
+                    "stable_id": sid,
+                    "source_id": f"test:{sid}",
+                    "adm0": {"stable_id": "COUNTRY_CN", "code_scheme": "iso3166-1", "code": "CN", "name": {"zh": "中国", "en": "China"}},
+                    "adm1": {"stable_id": "CN_440000", "code_scheme": "gb2260", "code": "440000", "name": {"zh": "广东省", "en": "Guangdong"}},
+                    "adm2": {"stable_id": "CN_440300", "code_scheme": "gb2260", "code": "440300", "name": {"zh": "深圳市", "en": "Shenzhen"}},
+                    "adm3": {"stable_id": adm3_sid, "code_scheme": "gb2260", "code": adm3_code, "name": {"zh": "南山区", "en": "Nanshan District"}},
+                    "adm4": adm4,
+                    "adm5": adm5,
+                },
+                "geometry": {"type": "MultiPolygon", "coordinates": [[[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]]},
+            }
+
+        adm4_unit = {"stable_id": "CN_440305007", "code_scheme": "gb10114", "code": "440305007", "name": {"zh": "粤海街道", "en": "Yuehai Subdistrict"}}
+        adm5_unit = {"stable_id": "CN_440305007001", "code_scheme": "gb10114", "code": "440305007001", "name": {"zh": "海珠社区", "en": "Haizhu Community"}}
+
+        ext_dir = root / "extension_dir"
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        base_gj = root / "base.geojson"
+        adm4_gj = root / "adm4.geojson"
+        adm5_gj = root / "adm5.geojson"
+        base_fgb = root / "boundaries.fgb"
+        adm4_fgb = ext_dir / "44_adm4.fgb"
+        adm5_fgb = root / "44_adm5.fgb"
+
+        write_gj(base_gj, [make_feat("CN_440305", "CN_440305", "440305", coords=(113.85, 22.45, 114.05, 22.65))])
+        write_gj(adm4_gj, [make_feat("CN_440305007", "CN_440305", "440305", adm4=adm4_unit, coords=(113.90, 22.48, 114.04, 22.60))])
+        write_gj(adm5_gj, [make_feat("CN_440305007001", "CN_440305", "440305", adm4=adm4_unit, adm5=adm5_unit, coords=(113.92, 22.52, 114.02, 22.58))])
+
+        for src, dst in [(base_gj, base_fgb), (adm4_gj, adm4_fgb), (adm5_gj, adm5_fgb)]:
+            res = run([builder, "--input", src, "--output", dst])
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        adm4_before = adm4_fgb.read_bytes()
+        idx_res = run([builder, "--index-fgb-dir", ext_dir])
+        self.assertEqual(idx_res.returncode, 0, idx_res.stderr)
+        self.assertTrue(adm4_fgb.with_suffix(".tbidx").is_file())
+        self.assertEqual(adm4_fgb.read_bytes(), adm4_before)
+
+        i18n_ja = root / "i18n_ja"
+        i18n_zh = root / "i18n_zh"
+        write_i18n(i18n_ja, "ja", {"COUNTRY_CN": {"name": "中華人民共和国", "adm3": {"CN_440305": {"name": "南山区(JA)"}}}})
+        write_i18n(i18n_zh, "zh", {"COUNTRY_CN": {"name": "中国", "adm5": {"CN_440305007001": {"name": adm5_zh_name}}}})
+
+        return {
+            "ext_dir": ext_dir,
+            "base_fgb": base_fgb,
+            "adm4_fgb": adm4_fgb,
+            "adm5_fgb": adm5_fgb,
+            "i18n_ja": i18n_ja,
+            "i18n_zh": i18n_zh,
+        }
+
+    def test_extensions_sidecar_cli_http_zoom_and_release_staging(self):
+        cli = BIN / ("terrabound-cli" + SUFFIX)
+        server_bin = BIN / ("terrabound-server" + SUFFIX)
+
+        with tempfile.TemporaryDirectory(prefix="TerraBound extensions ") as tmp:
+            root = Path(tmp)
+            fx = self._prepare_extension_fixtures(root)
+            ext_dir = fx["ext_dir"]
+            base_fgb = fx["base_fgb"]
+            adm4_fgb = fx["adm4_fgb"]
+            adm5_fgb = fx["adm5_fgb"]
+            i18n_ja = fx["i18n_ja"]
+            i18n_zh = fx["i18n_zh"]
+
+            # CLI resolve + info with repeatable --i18n, --extension, and --extension-dir
+            cli_info = run([cli, "info", "--data", base_fgb, "--extension-dir", ext_dir, "--extension", adm5_fgb])
+            self.assertEqual(cli_info.returncode, 0, cli_info.stderr)
+            self.assertIn("2 shard(s), 2 extension features", cli_info.stdout)
+
+            cli_res = run([
+                cli, "resolve", "--data", base_fgb,
+                "--extension-dir", ext_dir, "--extension", adm5_fgb,
+                "--i18n", i18n_ja, "--i18n", i18n_zh,
+                "--lang", "zh", "--lon", "113.95", "--lat", "22.55", "--json",
+            ])
+            self.assertEqual(cli_res.returncode, 0, cli_res.stderr)
+            cli_data = json.loads(cli_res.stdout)
+            self.assertEqual(cli_data["resolved_level"], 5)
+            self.assertEqual(cli_data["display_names"]["adm5"]["name"], "海珠社区(ZH)")
+
+            # HTTP server with extensions, repeatable --i18n, /api/v1/info & zoom 13 vs 15
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            srv = subprocess.Popen(
+                [
+                    str(server_bin), "--data", str(base_fgb), "--mode", "mmap",
+                    "--extension-dir", str(ext_dir), "--extension", str(adm5_fgb),
+                    "--i18n", str(i18n_ja), "--i18n", str(i18n_zh),
+                    "--port", str(port),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=FLAGS,
+            )
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                deadline = time.monotonic() + 8
+                while True:
+                    try:
+                        if self.http.get(base_url + "/health", timeout=0.3).ok:
+                            break
+                    except requests.RequestException:
+                        pass
+                    if srv.poll() is not None or time.monotonic() > deadline:
+                        self.fail("Extension server did not become ready")
+                    time.sleep(0.025)
+
+                info_json = self.http.get(base_url + "/api/v1/info", timeout=2).json()["data"]
+                self.assertEqual(len(info_json["extensions"]), 2)
+                self.assertTrue(info_json["extensions"][0]["has_sidecar_index"])
+
+                r5 = self.http.post(
+                    base_url + "/api/v1/resolve",
+                    json={"longitude": 113.95, "latitude": 22.55, "lang": "zh"},
+                    timeout=2,
+                ).json()["data"]
+                self.assertEqual(r5["resolved_level"], 5)
+                self.assertEqual(r5["display_names"]["adm5"]["name"], "海珠社区(ZH)")
+
+                # Zoom 13 caps to ADM4 (omits ADM5, suppresses covered ADM3 parent)
+                b_z13 = self.http.get(base_url + "/api/v1/boundary?bbox=113.80,22.40,114.10,22.70&zoom=13", timeout=2).json()
+                ids_z13 = {f["properties"]["stable_id"] for f in b_z13["features"]}
+                self.assertEqual(ids_z13, {"CN_440305007"})
+
+                # Zoom 15 unlocks ADM5 (suppresses covered ADM4 and ADM3 parents)
+                b_z15 = self.http.get(base_url + "/api/v1/boundary?bbox=113.80,22.40,114.10,22.70&zoom=15", timeout=2).json()
+                ids_z15 = {f["properties"]["stable_id"] for f in b_z15["features"]}
+                self.assertEqual(ids_z15, {"CN_440305007001"})
+            finally:
+                srv.terminate()
+                try:
+                    srv.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    srv.kill()
+                    srv.wait(timeout=3)
+                srv.communicate()
+
+            # release.py stage_extensions + verify check
+            sys.path.insert(0, str(ROOT / "tools/build"))
+            import release as release_tool
+            staged = root / "staged_release"
+            staged.mkdir()
+            rels = release_tool.stage_extensions([adm4_fgb, adm5_fgb], staged)
+            self.assertEqual(rels, ["data/extensions/44_adm4.fgb", "data/extensions/44_adm5.fgb"])
+            self.assertTrue((staged / "data/extensions/44_adm4.tbidx").is_file())
 
 if __name__=="__main__":
     unittest.main()

@@ -53,9 +53,15 @@ struct ServerArgs {
     /// LRU geometry cache budget in MiB for mmap mode (0 disables caching)
     #[arg(long, default_value_t = 64)]
     cache_mb: usize,
-    /// Optional directory containing i18n language packs and manifest.json
+    /// Optional directory containing i18n language packs and manifest.json (repeatable; merged in order)
     #[arg(long)]
-    i18n: Option<PathBuf>,
+    i18n: Vec<PathBuf>,
+    /// Optional sharded ADM4-ADM5 extension `.fgb` file (repeatable; later extensions override earlier ones)
+    #[arg(long)]
+    extension: Vec<PathBuf>,
+    /// Optional directory of extension `.fgb` shards (or `extensions.json` manifest)
+    #[arg(long)]
+    extension_dir: Option<PathBuf>,
     /// Enable permissive CORS headers for browser clients
     #[arg(long, default_value_t = false)]
     cors: bool,
@@ -124,6 +130,14 @@ impl ResolveRequest {
             .resolve(self.longitude, self.latitude, &options)
             .map_err(|e| ApiError::input(e.to_string()))
     }
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConvertRequest {
+    longitude: f64,
+    latitude: f64,
+    from: CoordType,
+    to: CoordType,
 }
 #[derive(Deserialize)]
 struct BatchResolveRequest {
@@ -280,6 +294,7 @@ fn app_with_cors(state: Arc<AppState>, enable_cors: bool) -> Router {
         .route("/api/v1/info", get(info_handler))
         .route("/api/v1/resolve", post(resolve_handler))
         .route("/api/v1/batch_resolve", post(batch_handler))
+        .route("/api/v1/convert", post(convert_handler))
         .route("/api/v1/boundary", get(boundary_handler))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(axum::middleware::from_fn_with_state(
@@ -323,11 +338,13 @@ fn open_server_lods(
     let cache_bytes = args.cache_mb.saturating_mul(1024 * 1024);
     if let Some(path) = &args.release {
         if args.lod_dir.is_none() {
-            return Ok(Arc::new(MultiLodEngine::open_release_with_cache_bytes(
+            return Ok(Arc::new(MultiLodEngine::open_release_with_extensions(
                 path,
                 mmap,
                 cache_bytes,
-                args.i18n.as_deref(),
+                &args.i18n,
+                &args.extension,
+                args.extension_dir.as_deref(),
             )?));
         }
     }
@@ -340,26 +357,38 @@ fn open_server_lods(
         } else {
             TerraBoundEngine::open_with_cache_bytes(&args.data, mmap, cache_bytes)?
         };
-        if let Some(i18n_dir) = &args.i18n {
-            engine.load_i18n_dir(i18n_dir)?;
+        for i18n_dir in &args.i18n {
+            engine.merge_i18n_dir(i18n_dir)?;
+        }
+        if let Some(ext_dir) = &args.extension_dir {
+            engine.attach_extension_dir(ext_dir)?;
+        }
+        for ext_path in &args.extension {
+            engine.attach_extension(ext_path)?;
         }
         Some(Arc::new(engine))
     } else {
         None
     };
     if let Some(lod_dir) = &args.lod_dir {
-        let extra_i18n = if primary_engine.is_none() {
-            args.i18n.as_deref()
+        let (extra_i18n, extra_extensions, extra_extension_dir): (
+            &[PathBuf],
+            &[PathBuf],
+            Option<&std::path::Path>,
+        ) = if primary_engine.is_none() {
+            (&args.i18n, &args.extension, args.extension_dir.as_deref())
         } else {
-            None
+            (&[], &[], None)
         };
-        Ok(Arc::new(MultiLodEngine::open_dir_with_options(
+        Ok(Arc::new(MultiLodEngine::open_dir_with_extensions(
             lod_dir,
             primary_engine,
             mmap,
             cache_bytes,
             args.allow_degraded_lod,
             extra_i18n,
+            extra_extensions,
+            extra_extension_dir,
         )?))
     } else {
         Ok(Arc::new(MultiLodEngine::from_primary(
@@ -402,11 +431,14 @@ async fn info_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(ApiResponse::success(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "mode": state.engine.mode_name(),
+        "crs": state.engine.crs().epsg_code().map(|code| format!("EPSG:{code}")),
+        "coord_type": state.engine.crs().as_str(),
         "primary_source": state.lods.primary_source(),
         "feature_count": state.engine.feature_count(),
         "bounds": state.engine.bounds().map(|b| b.to_geojson_bbox()),
         "loaded_languages": state.engine.loaded_languages(),
         "loaded_lods": state.lods.loaded_lods(),
+        "extensions": state.engine.extensions(),
         "mmap_stats": state.engine.mmap_stats(),
         "uptime_seconds": state.started_at.elapsed().as_secs(),
     })))
@@ -417,6 +449,24 @@ async fn resolve_handler(
 ) -> Result<Response, ApiError> {
     let Json(req) = req?;
     run_job(state, move |engine| req.resolve(engine)).await
+}
+async fn convert_handler(
+    State(state): State<Arc<AppState>>,
+    req: Result<Json<ConvertRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(req) = req?;
+    run_job(state, move |_| {
+        let (longitude, latitude) =
+            terrabound_core::convert_coord(req.longitude, req.latitude, req.from, req.to)
+                .map_err(|e| ApiError::input(e.to_string()))?;
+        Ok(serde_json::json!({
+            "longitude": longitude,
+            "latitude": latitude,
+            "coord_type": req.to.as_str(),
+            "epsg": req.to.epsg_code(),
+        }))
+    })
+    .await
 }
 #[derive(Serialize)]
 struct BatchItem {
@@ -475,11 +525,14 @@ struct BoundaryParams {
     adm2: Option<String>,
     adm3: Option<String>,
     adm4: Option<String>,
+    adm5: Option<String>,
     bbox: Option<String>,
     zoom: Option<f64>,
     lod: Option<u8>,
     max_level: Option<u8>,
     format: Option<String>,
+    coord_type: Option<CoordType>,
+    output_coord_type: Option<CoordType>,
 }
 async fn boundary_handler(
     State(state): State<Arc<AppState>>,
@@ -510,6 +563,11 @@ async fn boundary_handler(
         .map(parse_bbox_str)
         .transpose()
         .map_err(|e| ApiError::input(e.to_string()))?;
+    let effective_max_level = match (params.max_level, params.zoom) {
+        (Some(lvl), _) => Some(lvl),
+        (None, Some(z)) if (12.0..15.0).contains(&z) && engine.has_adm5_extensions() => Some(4),
+        (None, _) => None,
+    };
     let query = BoundaryQuery {
         stable_id: params.stable_id,
         code: params.code,
@@ -520,10 +578,17 @@ async fn boundary_handler(
         adm2: params.adm2,
         adm3: params.adm3,
         adm4: params.adm4,
+        adm5: params.adm5,
         bbox,
-        max_level: params.max_level,
+        max_level: effective_max_level,
+        coord_type: params.coord_type,
+        output_coord_type: params.output_coord_type,
     };
+    let output_coord = query.effective_output_coord_type();
     let query = if query.is_empty() {
+        query
+            .normalized_bbox()
+            .map_err(|e| ApiError::input(e.to_string()))?;
         None
     } else {
         query
@@ -531,7 +596,7 @@ async fn boundary_handler(
             .map_err(|e| ApiError::input(e.to_string()))?;
         Some(query)
     };
-    boundary::response(state, engine, query, compact).await
+    boundary::response(state, engine, query, compact, output_coord).await
 }
 
 #[cfg(test)]
@@ -551,7 +616,7 @@ mod tests {
     async fn full_boundary_stream_exceeds_old_limits_and_preserves_every_coordinate() {
         use terrabound_core::{MultiPolygon, Point, Polygon, Ring};
         let initial = state();
-        let TerraBoundEngine::InMemory(mem_engine) = initial.engine.as_ref() else {
+        let Some(mem_engine) = initial.engine.as_in_memory() else {
             unreachable!()
         };
         let template = mem_engine.features()[0].clone();
@@ -601,7 +666,7 @@ mod tests {
         assert_eq!(json["features"].as_array().unwrap().len(), 512);
         let loaded =
             InMemoryEngine::from_geojson_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
-        let TerraBoundEngine::InMemory(mem_state) = state.engine.as_ref() else {
+        let Some(mem_state) = state.engine.as_in_memory() else {
             unreachable!()
         };
         let mut vertices = 0;
@@ -637,17 +702,35 @@ mod tests {
     async fn boundary_stream_capacity_follows_body_and_frames_and_does_not_block_resolve() {
         use futures_core::Stream;
         let state = state();
-        let first = boundary::response(state.clone(), state.engine.clone(), None, false)
-            .await
-            .unwrap();
-        let second = boundary::response(state.clone(), state.engine.clone(), None, false)
-            .await
-            .unwrap();
+        let first = boundary::response(
+            state.clone(),
+            state.engine.clone(),
+            None,
+            false,
+            CoordType::Wgs84,
+        )
+        .await
+        .unwrap();
+        let second = boundary::response(
+            state.clone(),
+            state.engine.clone(),
+            None,
+            false,
+            CoordType::Wgs84,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            boundary::response(state.clone(), state.engine.clone(), None, false)
-                .await
-                .unwrap_err()
-                .code,
+            boundary::response(
+                state.clone(),
+                state.engine.clone(),
+                None,
+                false,
+                CoordType::Wgs84,
+            )
+            .await
+            .unwrap_err()
+            .code,
             1003
         );
         assert!(run_job(state.clone(), |_| Ok(1u8)).await.is_ok());
@@ -997,7 +1080,9 @@ mod tests {
             allow_degraded_lod,
             mode: EngineModeArg::Mmap,
             cache_mb: 16,
-            i18n,
+            i18n: i18n.into_iter().collect(),
+            extension: Vec::new(),
+            extension_dir: None,
             cors: false,
             host: "127.0.0.1".into(),
             port: 8080,
@@ -1056,5 +1141,111 @@ mod tests {
             info_json["data"]["loaded_languages"],
             serde_json::json!(["fr"])
         );
+    }
+
+    #[tokio::test]
+    async fn cgcs2000_resolve_convert_info_and_boundary_output_work_end_to_end() {
+        use axum::body::to_bytes;
+        let state = state();
+
+        // /api/v1/info exposes crs and coord_type
+        let info_resp = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/info")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info_resp.status(), StatusCode::OK);
+        let info_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(info_resp.into_body(), 16384).await.unwrap()).unwrap();
+        assert_eq!(info_json["data"]["crs"], "EPSG:4326");
+        assert_eq!(info_json["data"]["coord_type"], "wgs84");
+
+        // /api/v1/resolve accepts coord_type="cgcs2000"
+        let res_resp = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/resolve")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"longitude":0.5,"latitude":0.5,"coord_type":"cgcs2000"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_resp.status(), StatusCode::OK);
+        let res_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_resp.into_body(), 16384).await.unwrap()).unwrap();
+        assert_eq!(res_json["data"]["stable_id"], "sample_district");
+
+        // /api/v1/convert converts between cgcs2000, gcj02, bd09, wgs84
+        let conv_resp = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/convert")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"longitude":116.4074,"latitude":39.9042,"from":"cgcs2000","to":"gcj02"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(conv_resp.status(), StatusCode::OK);
+        let conv_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(conv_resp.into_body(), 16384).await.unwrap()).unwrap();
+        assert_eq!(conv_json["data"]["coord_type"], "gcj02");
+        assert!(conv_json["data"]["epsg"].is_null());
+        assert!((conv_json["data"]["longitude"].as_f64().unwrap() - 116.4074).abs() > 0.001);
+
+        // /api/v1/boundary?output_coord_type=cgcs2000 emits EPSG:4490 crs and header
+        let b_cgcs = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/boundary?output_coord_type=cgcs2000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(b_cgcs.status(), StatusCode::OK);
+        assert_eq!(b_cgcs.headers()["x-terrabound-coord-type"], "cgcs2000");
+        let b_cgcs_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(b_cgcs.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(b_cgcs_json["crs"]["properties"]["name"], "EPSG:4490");
+        assert_eq!(b_cgcs_json["numberReturned"], 1);
+
+        // /api/v1/boundary?format=compact&output_coord_type=cgcs2000
+        let b_compact = app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/boundary?format=compact&output_coord_type=cgcs2000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(b_compact.status(), StatusCode::OK);
+        let b_compact_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(b_compact.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(b_compact_json["data"]["coord_type"], "cgcs2000");
+
+        // Invalid output_coord_type is rejected with 400
+        let b_bad = app(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/boundary?output_coord_type=unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(b_bad.status(), StatusCode::BAD_REQUEST);
     }
 }

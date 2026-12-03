@@ -33,7 +33,7 @@ fn insert_dictionary_entry(
     Ok(())
 }
 
-const CHILD_KEYS: [&str; 4] = ["adm1", "adm2", "adm3", "adm4"];
+const CHILD_KEYS: [&str; 5] = ["adm1", "adm2", "adm3", "adm4", "adm5"];
 
 fn collect_children(
     map: &mut HashMap<String, DisplayName>,
@@ -62,11 +62,10 @@ fn collect_children(
     Ok(())
 }
 
-pub(crate) fn load_language_pack<P: AsRef<Path>>(
-    packs: &mut LanguagePacks,
+fn parse_language_pack<P: AsRef<Path>>(
     lang: &str,
     path: P,
-) -> Result<usize, TerraBoundError> {
+) -> Result<(String, HashMap<String, DisplayName>), TerraBoundError> {
     let root: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let locale = normalize_locale(lang);
     if root["schema_version"] != SCHEMA_VERSION
@@ -92,14 +91,35 @@ pub(crate) fn load_language_pack<P: AsRef<Path>>(
     if map.is_empty() {
         return Err(TerraBoundError::DataFormat("Empty language pack".into()));
     }
+    Ok((locale, map))
+}
+
+pub(crate) fn load_language_pack<P: AsRef<Path>>(
+    packs: &mut LanguagePacks,
+    lang: &str,
+    path: P,
+) -> Result<usize, TerraBoundError> {
+    let (locale, map) = parse_language_pack(lang, path)?;
     let count = map.len();
     packs.insert(locale, map);
     Ok(count)
 }
-pub(crate) fn load_i18n_dir<P: AsRef<Path>>(
+
+#[allow(dead_code)]
+pub(crate) fn merge_language_pack<P: AsRef<Path>>(
     packs: &mut LanguagePacks,
-    dir: P,
+    lang: &str,
+    path: P,
 ) -> Result<usize, TerraBoundError> {
+    let (locale, map) = parse_language_pack(lang, path)?;
+    let count = map.len();
+    packs.entry(locale).or_default().extend(map);
+    Ok(count)
+}
+
+fn parse_verified_i18n_dir<P: AsRef<Path>>(
+    dir: P,
+) -> Result<(LanguagePacks, usize), TerraBoundError> {
     use sha2::{Digest, Sha256};
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.as_ref().join("manifest.json"))?)?;
@@ -113,7 +133,7 @@ pub(crate) fn load_i18n_dir<P: AsRef<Path>>(
     let languages = manifest["languages"]
         .as_object()
         .ok_or_else(|| TerraBoundError::DataFormat("Missing languages manifest".into()))?;
-    let previous = std::mem::take(packs);
+    let mut staged = LanguagePacks::new();
     let mut total = 0;
     for (locale, entry) in languages {
         let file = entry["file"].as_str().unwrap_or("");
@@ -124,40 +144,47 @@ pub(crate) fn load_i18n_dir<P: AsRef<Path>>(
                 Some(std::path::Component::Normal(_))
             )
         {
-            *packs = previous;
             return Err(TerraBoundError::DataFormat(
                 "Dictionary filename must be local".into(),
             ));
         }
-        let verified = (|| {
-            let full = dir.as_ref().join(file).canonicalize()?;
-            if !full.starts_with(dir.as_ref().canonicalize()?) {
-                return Err(TerraBoundError::DataFormat(
-                    "Dictionary escapes its directory".into(),
-                ));
-            }
-            let bytes = std::fs::read(full)?;
-            let digest = format!("{:x}", Sha256::digest(&bytes));
-            if entry["sha256"].as_str() != Some(&digest)
-                || entry["size_bytes"].as_u64() != Some(bytes.len() as u64)
-            {
-                return Err(TerraBoundError::DataFormat(format!(
-                    "Dictionary digest/size mismatch: {file}"
-                )));
-            }
-            Ok(())
-        })();
-        if let Err(e) = verified {
-            *packs = previous;
-            return Err(e);
+        let full = dir.as_ref().join(file).canonicalize()?;
+        if !full.starts_with(dir.as_ref().canonicalize()?) {
+            return Err(TerraBoundError::DataFormat(
+                "Dictionary escapes its directory".into(),
+            ));
         }
-        match load_language_pack(packs, locale, dir.as_ref().join(file)) {
-            Ok(count) => total += count,
-            Err(e) => {
-                *packs = previous;
-                return Err(e);
-            }
+        let bytes = std::fs::read(&full)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if entry["sha256"].as_str() != Some(&digest)
+            || entry["size_bytes"].as_u64() != Some(bytes.len() as u64)
+        {
+            return Err(TerraBoundError::DataFormat(format!(
+                "Dictionary digest/size mismatch: {file}"
+            )));
         }
+        let count = load_language_pack(&mut staged, locale, full)?;
+        total += count;
+    }
+    Ok((staged, total))
+}
+
+pub(crate) fn load_i18n_dir<P: AsRef<Path>>(
+    packs: &mut LanguagePacks,
+    dir: P,
+) -> Result<usize, TerraBoundError> {
+    let (staged, total) = parse_verified_i18n_dir(dir)?;
+    *packs = staged;
+    Ok(total)
+}
+
+pub(crate) fn merge_i18n_dir<P: AsRef<Path>>(
+    packs: &mut LanguagePacks,
+    dir: P,
+) -> Result<usize, TerraBoundError> {
+    let (staged, total) = parse_verified_i18n_dir(dir)?;
+    for (locale, entries) in staged {
+        packs.entry(locale).or_default().extend(entries);
     }
     Ok(total)
 }

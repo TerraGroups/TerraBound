@@ -124,8 +124,110 @@ jobs:
           path: terrabound-*.${{ matrix.archive }}
           if-no-files-found: error
 
+  build-android:
+    name: Build (${{ matrix.slug }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            slug: android-arm64
+            abi: arm64-v8a
+            clang_prefix: aarch64-linux-android24-clang
+            linker_env: CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
+          - target: armv7-linux-androideabi
+            slug: android-arm
+            abi: armeabi-v7a
+            clang_prefix: armv7a-linux-androideabi24-clang
+            linker_env: CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER
+          - target: x86_64-linux-android
+            slug: android-amd64
+            abi: x86_64
+            clang_prefix: x86_64-linux-android24-clang
+            linker_env: CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Configure Android NDK linker
+        shell: bash
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-$ANDROID_NDK_HOME}}"
+          if [[ -z "$NDK" || ! -d "$NDK" ]]; then
+            echo "Android NDK not found in runner environment" >&2
+            exit 1
+          fi
+          LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.clang_prefix }}"
+          if [[ ! -x "$LINKER" ]]; then
+            echo "Missing Android NDK clang linker: $LINKER" >&2
+            exit 1
+          fi
+          echo "${{ matrix.linker_env }}=$LINKER" >> "$GITHUB_ENV"
+
+      - name: Build Android FFI library
+        run: cargo build -p terrabound-ffi --lib --release --locked --target ${{ matrix.target }}
+
+      - name: Package Android SDK archive
+        shell: bash
+        run: |
+          pkg="terrabound-${GITHUB_REF_NAME}-${{ matrix.slug }}"
+          mkdir -p "staging/$pkg/lib/${{ matrix.abi }}" "staging/$pkg/include"
+          cp "target/${{ matrix.target }}/release/libterrabound_ffi.so" "staging/$pkg/lib/${{ matrix.abi }}/"
+          cp "target/${{ matrix.target }}/release/libterrabound_ffi.a" "staging/$pkg/lib/${{ matrix.abi }}/"
+          cp crates/terrabound-ffi/include/terrabound.h "staging/$pkg/include/"
+          cp LICENSE "staging/$pkg/"
+          tar -czf "${pkg}.tar.gz" -C staging "$pkg"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: terrabound-${{ matrix.slug }}
+          path: terrabound-*.tar.gz
+          if-no-files-found: error
+
+  build-ios:
+    name: Build (iOS)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
+
+      - name: Build and package iOS FFI archives
+        shell: bash
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          for spec in "aarch64-apple-ios:ios-arm64" "aarch64-apple-ios-sim:ios-sim-arm64" "x86_64-apple-ios:ios-sim-amd64"; do
+            target="${spec%%:*}"
+            slug="${spec##*:}"
+            cargo rustc -p terrabound-ffi --lib --crate-type staticlib --release --locked --target "$target"
+            pkg="terrabound-${GITHUB_REF_NAME}-${slug}"
+            mkdir -p "staging/$pkg/lib" "staging/$pkg/include"
+            cp "target/${target}/release/libterrabound_ffi.a" "staging/$pkg/lib/"
+            cp crates/terrabound-ffi/include/terrabound.h "staging/$pkg/include/"
+            printf 'module TerraBound {\n  header "terrabound.h"\n  export *\n}\n' > "staging/$pkg/include/module.modulemap"
+            cp LICENSE "staging/$pkg/"
+            tar -czf "${pkg}.tar.gz" -C staging "$pkg"
+          done
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: terrabound-ios
+          path: terrabound-*-ios-*.tar.gz
+          if-no-files-found: error
+
   publish:
-    needs: build-release
+    needs: [build-release, build-android, build-ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write

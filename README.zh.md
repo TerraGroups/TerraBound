@@ -19,7 +19,7 @@
 
 ---
 
-**辨疆（TerraBound）** 是一款使用 Rust 编写的离线行政区划逆地理编码与原精度边界查询引擎。给定准备好的行政边界数据，引擎可将 `(longitude, latitude)` 解析为多级行政区划（`adm0`–`adm4`），并支持 **`InMemoryEngine`（全内存）** 与 **`MmapEngine`（FlatGeobuf 内存映射按需解码）** 双模式运行，提供 Rust 核心库、CLI、HTTP 微服务、C ABI 与零第三方依赖 Python SDK。
+**辨疆（TerraBound）** 是一款使用 Rust 编写的离线行政区划逆地理编码与原精度边界查询引擎。给定准备好的行政边界数据，引擎支持 `wgs84` / `cgcs2000` / `gcj02` / `bd09` 多坐标系，可将 `(longitude, latitude)` 解析为多级行政区划（`adm0`–`adm5`，支持运行期动态挂载 ADM4–ADM5 扩展切片），并支持 **`InMemoryEngine`（全内存）** 与 **`MmapEngine`（FlatGeobuf 内存映射按需解码）** 双模式运行，提供 Rust 核心库、CLI、HTTP 微服务、C ABI 与零第三方依赖 Python SDK。
 
 ## 快速体验
 
@@ -44,6 +44,7 @@ cargo run --locked -p terrabound-cli -- boundary --data target/sample.fgb --mode
   - [架构总览与行为约定（`allow_snap`、`no_match`/`ZZ`）](https://terragroups.github.io/TerraBound-Docs/zh/docs/getting-started/overview/)
   - [系统架构与实测性能基线](https://terragroups.github.io/TerraBound-Docs/zh/docs/engine/architecture/)
   - [FGB 编译、拓扑审计与发布打包](https://terragroups.github.io/TerraBound-Docs/zh/docs/engine/fgb-compiler-and-audit/)
+  - [运行期 ADM4–ADM5 扩展切片](https://terragroups.github.io/TerraBound-Docs/zh/docs/engine/extensions-adm4-adm5/)
   - [C / C++ 与 Python SDK 详细指南](https://terragroups.github.io/TerraBound-Docs/zh/docs/sdk/guide/)
   - [Schema 1、HTTP/C ABI 与生产运维规范](https://terragroups.github.io/TerraBound-Docs/zh/docs/reference/schema/)
 - **数据采集与多语言词典流水线**：[`TerraBound-Data`](https://github.com/TerraGroups/TerraBound-Data)（WOF、Natural Earth、HDX、天地图替换及 `i18n` 词典构建）。

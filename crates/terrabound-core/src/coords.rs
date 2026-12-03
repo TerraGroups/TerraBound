@@ -1,4 +1,5 @@
 use crate::error::TerraBoundError;
+use crate::geom::{BBox, Point};
 use serde::{Deserialize, Serialize};
 
 /// Coordinate reference system / projection type.
@@ -8,10 +9,78 @@ pub enum CoordType {
     /// WGS-84 standard GPS coordinates (EPSG:4326)
     #[default]
     Wgs84,
+    /// China Geodetic Coordinate System 2000 (EPSG:4490)
+    Cgcs2000,
     /// GCJ-02 (Mars Coordinates), standard in mainland China (Amap, Tencent, Google China)
     Gcj02,
     /// BD-09 (Baidu Coordinates), used by Baidu Maps
     Bd09,
+}
+
+impl CoordType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Wgs84 => "wgs84",
+            Self::Cgcs2000 => "cgcs2000",
+            Self::Gcj02 => "gcj02",
+            Self::Bd09 => "bd09",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, TerraBoundError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "wgs84" => Ok(Self::Wgs84),
+            "cgcs2000" => Ok(Self::Cgcs2000),
+            "gcj02" => Ok(Self::Gcj02),
+            "bd09" => Ok(Self::Bd09),
+            _ => Err(TerraBoundError::InvalidOption(format!(
+                "Unsupported coord_type '{}': expected wgs84, cgcs2000, gcj02, or bd09",
+                raw.trim()
+            ))),
+        }
+    }
+
+    pub fn epsg_code(&self) -> Option<i32> {
+        match self {
+            Self::Wgs84 => Some(4326),
+            Self::Cgcs2000 => Some(4490),
+            Self::Gcj02 | Self::Bd09 => None,
+        }
+    }
+
+    pub fn geojson_crs_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Cgcs2000 => Some("EPSG:4490"),
+            Self::Wgs84 | Self::Gcj02 | Self::Bd09 => None,
+        }
+    }
+
+    pub fn is_geographic_datum(&self) -> bool {
+        matches!(self, Self::Wgs84 | Self::Cgcs2000)
+    }
+}
+
+pub(crate) fn parse_geojson_crs_name(name: &str) -> Option<CoordType> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "epsg:4326"
+        | "urn:ogc:def:crs:ogc:1.3:crs84"
+        | "urn:ogc:def:crs:epsg::4326"
+        | "ogc:crs84" => Some(CoordType::Wgs84),
+        "epsg:4490" | "urn:ogc:def:crs:epsg::4490" => Some(CoordType::Cgcs2000),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_fgb_crs(crs: Option<flatgeobuf::Crs<'_>>) -> Option<CoordType> {
+    let crs = crs?;
+    if !crs.org().is_none_or(|o| o.eq_ignore_ascii_case("EPSG")) {
+        return None;
+    }
+    match crs.code() {
+        4326 => Some(CoordType::Wgs84),
+        4490 => Some(CoordType::Cgcs2000),
+        _ => None,
+    }
 }
 
 const PI: f64 = std::f64::consts::PI;
@@ -109,6 +178,19 @@ pub fn gcj02_to_wgs84(lon: f64, lat: f64) -> (f64, f64) {
     (wgs_lon, wgs_lat)
 }
 
+/// Convert WGS-84 coordinate to CGCS2000 (EPSG:4490).
+/// At administrative boundary / geocoding scale, WGS-84 and CGCS2000 agree to sub-decimeter precision.
+#[inline]
+pub fn wgs84_to_cgcs2000(lon: f64, lat: f64) -> (f64, f64) {
+    (lon, lat)
+}
+
+/// Convert CGCS2000 (EPSG:4490) coordinate to WGS-84 (EPSG:4326).
+#[inline]
+pub fn cgcs2000_to_wgs84(lon: f64, lat: f64) -> (f64, f64) {
+    (lon, lat)
+}
+
 /// Convert BD-09 to GCJ-02
 pub fn bd09_to_gcj02(lon: f64, lat: f64) -> (f64, f64) {
     let x = lon - 0.0065;
@@ -120,10 +202,25 @@ pub fn bd09_to_gcj02(lon: f64, lat: f64) -> (f64, f64) {
     (gcj_lon, gcj_lat)
 }
 
+/// Convert GCJ-02 to BD-09
+pub fn gcj02_to_bd09(lon: f64, lat: f64) -> (f64, f64) {
+    let z = (lon * lon + lat * lat).sqrt() + 0.00002 * (lat * X_PI).sin();
+    let theta = lat.atan2(lon) + 0.000003 * (lon * X_PI).cos();
+    let bd_lon = z * theta.cos() + 0.0065;
+    let bd_lat = z * theta.sin() + 0.006;
+    (bd_lon, bd_lat)
+}
+
 /// Convert BD-09 to WGS-84
 pub fn bd09_to_wgs84(lon: f64, lat: f64) -> (f64, f64) {
     let (gcj_lon, gcj_lat) = bd09_to_gcj02(lon, lat);
     gcj02_to_wgs84(gcj_lon, gcj_lat)
+}
+
+/// Convert WGS-84 to BD-09
+pub fn wgs84_to_bd09(lon: f64, lat: f64) -> (f64, f64) {
+    let (gcj_lon, gcj_lat) = wgs84_to_gcj02(lon, lat);
+    gcj02_to_bd09(gcj_lon, gcj_lat)
 }
 
 /// Normalizes any input coordinate to standard WGS-84
@@ -135,9 +232,135 @@ pub fn normalize_to_wgs84(
     validate_coord(lon, lat)?;
     let (wgs_lon, wgs_lat) = match coord_type {
         CoordType::Wgs84 => (lon, lat),
+        CoordType::Cgcs2000 => cgcs2000_to_wgs84(lon, lat),
         CoordType::Gcj02 => gcj02_to_wgs84(lon, lat),
         CoordType::Bd09 => bd09_to_wgs84(lon, lat),
     };
     validate_coord(wgs_lon, wgs_lat)?;
     Ok((wgs_lon, wgs_lat))
+}
+
+/// Converts a validated WGS-84 coordinate to the requested target coordinate system.
+pub fn from_wgs84(
+    lon: f64,
+    lat: f64,
+    coord_type: CoordType,
+) -> Result<(f64, f64), TerraBoundError> {
+    validate_coord(lon, lat)?;
+    let (out_lon, out_lat) = match coord_type {
+        CoordType::Wgs84 => (lon, lat),
+        CoordType::Cgcs2000 => wgs84_to_cgcs2000(lon, lat),
+        CoordType::Gcj02 => wgs84_to_gcj02(lon, lat),
+        CoordType::Bd09 => wgs84_to_bd09(lon, lat),
+    };
+    if !out_lon.is_finite() || !out_lat.is_finite() {
+        return Err(TerraBoundError::InvalidCoordinate {
+            lon: out_lon,
+            lat: out_lat,
+            reason: "Transformed coordinate is not finite".to_string(),
+        });
+    }
+    Ok((out_lon, out_lat))
+}
+
+/// Converts a coordinate between any two supported coordinate systems.
+pub fn convert_coord(
+    lon: f64,
+    lat: f64,
+    from: CoordType,
+    to: CoordType,
+) -> Result<(f64, f64), TerraBoundError> {
+    validate_coord(lon, lat)?;
+    match (from, to) {
+        (a, b) if a == b => Ok((lon, lat)),
+        (CoordType::Wgs84, CoordType::Cgcs2000) | (CoordType::Cgcs2000, CoordType::Wgs84) => {
+            Ok((lon, lat))
+        }
+        (CoordType::Gcj02, CoordType::Bd09) => Ok(gcj02_to_bd09(lon, lat)),
+        (CoordType::Bd09, CoordType::Gcj02) => Ok(bd09_to_gcj02(lon, lat)),
+        _ => {
+            let (wgs_lon, wgs_lat) = normalize_to_wgs84(lon, lat, from)?;
+            from_wgs84(wgs_lon, wgs_lat, to)
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn transform_point_from_wgs84(point: Point, coord_type: CoordType) -> [f64; 2] {
+    let (x, y) = match coord_type {
+        CoordType::Wgs84 | CoordType::Cgcs2000 => (point.x, point.y),
+        CoordType::Gcj02 => wgs84_to_gcj02(point.x, point.y),
+        CoordType::Bd09 => wgs84_to_bd09(point.x, point.y),
+    };
+    [x, y]
+}
+
+fn validate_geographic_bbox(bbox: BBox) -> Result<(), TerraBoundError> {
+    if !bbox.min_x.is_finite()
+        || !bbox.min_y.is_finite()
+        || !bbox.max_x.is_finite()
+        || !bbox.max_y.is_finite()
+        || bbox.min_x < -180.0
+        || bbox.max_x > 180.0
+        || bbox.min_x > bbox.max_x
+        || bbox.min_y < -90.0
+        || bbox.max_y > 90.0
+        || bbox.min_y > bbox.max_y
+    {
+        return Err(TerraBoundError::InvalidOption(
+            "Invalid bbox: expected finite [min_lon, min_lat, max_lon, max_lat] within [-180, 180] x [-90, 90]".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Normalizes an input bounding box from `coord_type` into WGS-84.
+pub fn normalize_bbox_to_wgs84(bbox: BBox, coord_type: CoordType) -> Result<BBox, TerraBoundError> {
+    validate_geographic_bbox(bbox)?;
+    match coord_type {
+        CoordType::Wgs84 | CoordType::Cgcs2000 => Ok(bbox),
+        CoordType::Gcj02 | CoordType::Bd09 => {
+            let corners = [
+                (bbox.min_x, bbox.min_y),
+                (bbox.min_x, bbox.max_y),
+                (bbox.max_x, bbox.min_y),
+                (bbox.max_x, bbox.max_y),
+            ];
+            let mut out: Option<BBox> = None;
+            for (lon, lat) in corners {
+                let (wx, wy) = normalize_to_wgs84(lon, lat, coord_type)?;
+                let p = Point::new(wx, wy);
+                match &mut out {
+                    Some(b) => b.expand_to_include(p),
+                    None => out = Some(BBox::from_point(p)),
+                }
+            }
+            Ok(out.expect("4 corners always produce a bbox"))
+        }
+    }
+}
+
+/// Transforms a WGS-84 bounding box into the target `coord_type`.
+pub fn transform_bbox_from_wgs84(bbox: BBox, coord_type: CoordType) -> BBox {
+    match coord_type {
+        CoordType::Wgs84 | CoordType::Cgcs2000 => bbox,
+        CoordType::Gcj02 | CoordType::Bd09 => {
+            let corners = [
+                Point::new(bbox.min_x, bbox.min_y),
+                Point::new(bbox.min_x, bbox.max_y),
+                Point::new(bbox.max_x, bbox.min_y),
+                Point::new(bbox.max_x, bbox.max_y),
+            ];
+            let mut out: Option<BBox> = None;
+            for corner in corners {
+                let [tx, ty] = transform_point_from_wgs84(corner, coord_type);
+                let p = Point::new(tx, ty);
+                match &mut out {
+                    Some(b) => b.expand_to_include(p),
+                    None => out = Some(BBox::from_point(p)),
+                }
+            }
+            out.expect("4 corners always produce a bbox")
+        }
+    }
 }

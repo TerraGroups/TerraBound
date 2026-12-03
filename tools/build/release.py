@@ -39,7 +39,7 @@ def verify(path):
             raise ValueError("Artifact escapes release")
         if artifact.stat().st_size != entry["size_bytes"] or sha256(artifact) != entry["sha256"]:
             raise ValueError(f"Artifact digest/size mismatch: {name}")
-    for name in [manifest["dataset"],*manifest["dictionaries"].values(),*manifest["binaries"].values(),*(manifest.get("lods") or {}).values()]:
+    for name in [manifest["dataset"],*manifest["dictionaries"].values(),*manifest["binaries"].values(),*(manifest.get("lods") or {}).values(),*(manifest.get("extensions") or [])]:
         if name not in manifest["files"]:
             raise ValueError(f"Unbound artifact: {name}")
     manifest["release_id"] = identity
@@ -51,7 +51,27 @@ LOD_FILES = (
     ("l2", "boundaries_l2.fgb"),
 )
 
-def package(data, dictionaries, provenance, output, lod_dir=None):
+def stage_extensions(extensions, staged_dir, copy_fn=shutil.copy2):
+    extension_rels = []
+    seen = set()
+    for raw in extensions or ():
+        src = Path(raw).resolve()
+        if not src.is_file() or src.suffix.lower() != ".fgb":
+            raise ValueError(f"Invalid extension FGB file: {src}")
+        if src.name in seen:
+            raise ValueError(f"Duplicate extension filename: {src.name}")
+        seen.add(src.name)
+        rel = "data/extensions/" + src.name
+        dst = staged_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        copy_fn(src, dst)
+        extension_rels.append(rel)
+        tbidx = src.with_suffix(".tbidx")
+        if tbidx.is_file():
+            copy_fn(tbidx, staged_dir / ("data/extensions/" + tbidx.name))
+    return extension_rels
+
+def package(data, dictionaries, provenance, output, lod_dir=None, extensions=None):
     if bool(data) == bool(lod_dir):
         raise ValueError("Provide exactly one of --data or --lod-dir")
     output = Path(output).resolve()
@@ -143,6 +163,7 @@ def package(data, dictionaries, provenance, output, lod_dir=None):
                 name = "i18n/"+file.name
                 shutil.copy2(file,staged/name)
                 locales[locale] = name
+        extension_rels = stage_extensions(extensions, staged)
         manifest = {"schema_version":1,"identity_schema":1,"abi_version":1,"engine_version":version,
             "target":target,"toolchain":rustc,"dataset":dataset,"dictionaries":locales,
             "binaries":{key:"bin/"+name for key,name in names.items()},
@@ -151,6 +172,8 @@ def package(data, dictionaries, provenance, output, lod_dir=None):
             "certification":"engineering candidate; performance, coverage and source review require separate evidence"}
         if lods:
             manifest["lods"] = lods
+        if extension_rels:
+            manifest["extensions"] = extension_rels
         manifest["release_id"] = hashlib.sha256(canonical(manifest)).hexdigest()
         path = staged/"release.json"
         path.write_bytes(canonical(manifest)+b"\n")
@@ -169,13 +192,14 @@ def main():
     src_group.add_argument("--data")
     src_group.add_argument("--lod-dir")
     pack.add_argument("--i18n")
+    pack.add_argument("--extension",action="append",default=[])
     pack.add_argument("--provenance",required=True)
     pack.add_argument("--output",required=True)
     check = commands.add_parser("verify")
     check.add_argument("manifest")
     args = parser.parse_args()
     if args.command == "pack":
-        print(package(args.data,args.i18n,args.provenance,args.output,lod_dir=args.lod_dir))
+        print(package(args.data,args.i18n,args.provenance,args.output,lod_dir=args.lod_dir,extensions=args.extension))
     else:
         print(verify(args.manifest)["release_id"])
 

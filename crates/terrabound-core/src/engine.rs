@@ -1,4 +1,4 @@
-use crate::coords::normalize_to_wgs84;
+use crate::coords::{normalize_to_wgs84, parse_fgb_crs, parse_geojson_crs_name, CoordType};
 use crate::error::TerraBoundError;
 use crate::geom::{BBox, MultiPolygon, Point, Polygon, Ring};
 use crate::index::MemorySpatialIndex;
@@ -27,6 +27,8 @@ pub(crate) struct CanonicalProperties {
     adm2: Option<AdminUnit>,
     adm3: Option<AdminUnit>,
     adm4: Option<AdminUnit>,
+    #[serde(default)]
+    adm5: Option<AdminUnit>,
     code: Option<String>,
     level: Option<u8>,
 }
@@ -51,6 +53,7 @@ impl CanonicalProperties {
             adm2: self.adm2,
             adm3: self.adm3,
             adm4: self.adm4,
+            adm5: self.adm5,
             bbox: geometry.bbox(),
             centroid: geometry.centroid(),
             geometry,
@@ -77,6 +80,7 @@ pub struct InMemoryEngine {
     index: MemorySpatialIndex,
     diagnostics: LoadDiagnostics,
     language_packs: HashMap<String, HashMap<String, crate::model::DisplayName>>,
+    crs: CoordType,
 }
 impl InMemoryEngine {
     pub fn from_features(mut features: Vec<FeatureRecord>) -> Result<Self, TerraBoundError> {
@@ -113,6 +117,7 @@ impl InMemoryEngine {
                 ..Default::default()
             },
             language_packs: HashMap::new(),
+            crs: CoordType::Wgs84,
         })
     }
 
@@ -135,66 +140,44 @@ impl InMemoryEngine {
                 ..Default::default()
             },
             language_packs: HashMap::new(),
+            crs: CoordType::Wgs84,
         })
     }
 
     pub fn from_geojson_file<P: AsRef<Path>>(path: P) -> Result<Self, TerraBoundError> {
-        Self::from_features(Self::decode_geojson_records_raw(path)?)
+        let (records, crs) = Self::decode_geojson_records_raw_with_crs(path)?;
+        let mut engine = Self::from_features(records)?;
+        engine.crs = crs;
+        Ok(engine)
     }
     pub fn from_geojson_str(content: &str) -> Result<Self, TerraBoundError> {
-        Self::from_features(Self::decode_geojson_str_raw(content)?)
+        let (records, crs) = Self::decode_geojson_str_raw_with_crs(content)?;
+        let mut engine = Self::from_features(records)?;
+        engine.crs = crs;
+        Ok(engine)
     }
-    pub(crate) fn decode_geojson_records_raw<P: AsRef<Path>>(
+    pub(crate) fn decode_geojson_records_raw_with_crs<P: AsRef<Path>>(
         path: P,
-    ) -> Result<Vec<FeatureRecord>, TerraBoundError> {
-        Self::decode_geojson_str_raw(&std::fs::read_to_string(path)?)
+    ) -> Result<(Vec<FeatureRecord>, CoordType), TerraBoundError> {
+        let reader = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
+        let root: StreamingFeatureCollection = serde_json::from_reader(reader)?;
+        root.into_records_with_crs()
     }
-    pub(crate) fn decode_geojson_str_raw(
+    pub(crate) fn decode_geojson_str_raw_with_crs(
         content: &str,
-    ) -> Result<Vec<FeatureRecord>, TerraBoundError> {
-        let root: RawFeatureCollection = serde_json::from_str(content)?;
-        if root.kind.as_deref() != Some("FeatureCollection") {
-            return Err(TerraBoundError::DataFormat(
-                "Expected FeatureCollection".into(),
-            ));
-        }
-        if let Some(crs) = root.crs {
-            let name = crs["properties"]["name"].as_str().unwrap_or("");
-            if name != "EPSG:4326" && name != "urn:ogc:def:crs:OGC:1.3:CRS84" {
-                return Err(TerraBoundError::DataFormat(format!(
-                    "Source CRS {name} requires explicit normalization to WGS84"
-                )));
-            }
-        }
-        let features = root
-            .features
-            .ok_or_else(|| TerraBoundError::DataFormat("Missing features array".into()))?;
-        let mut records = Vec::with_capacity(features.len());
-        for (i, feat) in features.into_iter().enumerate() {
-            if feat.kind.as_deref() != Some("Feature") {
-                return Err(TerraBoundError::DataFormat(format!(
-                    "Invalid Feature at {i}"
-                )));
-            }
-            let properties = feat
-                .properties
-                .ok_or_else(|| TerraBoundError::DataFormat(format!("Missing properties at {i}")))?;
-            let geometry = feat
-                .geometry
-                .ok_or_else(|| {
-                    TerraBoundError::DataFormat("Expected administrative polygon".into())
-                })?
-                .into_multipolygon()?;
-            records.push(properties.into_record(i as u64 + 1, geometry)?);
-        }
-        Ok(records)
+    ) -> Result<(Vec<FeatureRecord>, CoordType), TerraBoundError> {
+        let root: StreamingFeatureCollection = serde_json::from_str(content)?;
+        root.into_records_with_crs()
     }
     pub fn from_fgb_file<P: AsRef<Path>>(path: P) -> Result<Self, TerraBoundError> {
-        Self::from_features(Self::decode_fgb_records_raw(path)?)
+        let (records, crs) = Self::decode_fgb_records_raw_with_crs(path)?;
+        let mut engine = Self::from_features(records)?;
+        engine.crs = crs;
+        Ok(engine)
     }
-    pub(crate) fn decode_fgb_records_raw<P: AsRef<Path>>(
+    pub(crate) fn decode_fgb_records_raw_with_crs<P: AsRef<Path>>(
         path: P,
-    ) -> Result<Vec<FeatureRecord>, TerraBoundError> {
+    ) -> Result<(Vec<FeatureRecord>, CoordType), TerraBoundError> {
         let mut reader = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
         let fgb = flatgeobuf::FgbReader::open(&mut reader).map_err(fgb_error)?;
         let header = fgb.header();
@@ -204,9 +187,9 @@ impl InMemoryEngine {
                 "Only XY administrative geometry is supported".into(),
             ));
         }
-        if header.crs().map(|c| c.code()) != Some(4326) {
-            return Err(TerraBoundError::DataFormat("FGB requires EPSG:4326".into()));
-        }
+        let crs = parse_fgb_crs(header.crs()).ok_or_else(|| {
+            TerraBoundError::DataFormat("FGB requires EPSG:4326 or EPSG:4490".into())
+        })?;
         let metadata: serde_json::Value = serde_json::from_str(header.metadata().unwrap_or("{}"))?;
         if metadata["schema_version"] != SCHEMA_VERSION
             || metadata["identity_schema"] != IDENTITY_SCHEMA
@@ -242,7 +225,7 @@ impl InMemoryEngine {
                 records.len()
             )));
         }
-        Ok(records)
+        Ok((records, crs))
     }
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, TerraBoundError> {
         if path
@@ -265,6 +248,9 @@ impl InMemoryEngine {
     pub fn feature_count(&self) -> usize {
         self.index.feature_count()
     }
+    pub fn crs(&self) -> CoordType {
+        self.crs
+    }
     pub fn bounds(&self) -> Option<BBox> {
         self.index.bounds()
     }
@@ -281,8 +267,38 @@ impl InMemoryEngine {
     pub fn load_i18n_dir<P: AsRef<Path>>(&mut self, dir: P) -> Result<usize, TerraBoundError> {
         crate::language::load_i18n_dir(&mut self.language_packs, dir)
     }
+    pub fn merge_i18n_dir<P: AsRef<Path>>(&mut self, dir: P) -> Result<usize, TerraBoundError> {
+        crate::language::merge_i18n_dir(&mut self.language_packs, dir)
+    }
     pub fn loaded_languages(&self) -> Vec<String> {
         crate::language::loaded_languages(&self.language_packs)
+    }
+    pub(crate) fn language_packs(&self) -> &crate::language::LanguagePacks {
+        &self.language_packs
+    }
+    pub(crate) fn resolve_exact_feature(&self, p: Point) -> Option<&FeatureRecord> {
+        let mut candidates = self.index.query_point(p);
+        if p.x == -180.0 {
+            candidates.extend(self.index.query_point(Point::new(180.0, p.y)));
+        }
+        candidates
+            .into_iter()
+            .filter(|f| {
+                f.contains_point(p) || (p.x == -180.0 && f.contains_point(Point::new(180.0, p.y)))
+            })
+            .min_by(|a, b| {
+                b.resolved_level()
+                    .cmp(&a.resolved_level())
+                    .then_with(|| a.stable_id.cmp(&b.stable_id))
+            })
+    }
+    pub(crate) fn resolve_snap_feature(
+        &self,
+        p: Point,
+        threshold_meters: f64,
+    ) -> Option<(&FeatureRecord, f64)> {
+        let boxes = BBox::from_point(p).expand_conservatively_meters(threshold_meters);
+        find_nearest_boundary(p, self.index.query_bboxes(&boxes), threshold_meters)
     }
     /// Returns None on ambiguity. Use query_boundary to retrieve all matching entities.
     pub fn get_boundary_by_code(&self, code: &str) -> Option<&FeatureRecord> {
@@ -316,7 +332,8 @@ impl InMemoryEngine {
         &self,
         query: Option<&BoundaryQuery>,
     ) -> Result<Vec<u8>, TerraBoundError> {
-        crate::geojson::feature_collection_bytes(&self.boundaries(query)?)
+        let out_coord = query.map_or(CoordType::Wgs84, BoundaryQuery::effective_output_coord_type);
+        crate::geojson::feature_collection_bytes_with_coord(&self.boundaries(query)?, out_coord)
     }
     pub fn resolve(
         &self,
@@ -433,6 +450,7 @@ pub(crate) fn validate_record_metadata(
         .chain(feature.adm2.iter())
         .chain(feature.adm3.iter())
         .chain(feature.adm4.iter())
+        .chain(feature.adm5.iter())
     {
         if unit.code.trim().is_empty()
             || !unit.code.is_ascii()
@@ -478,11 +496,25 @@ pub(crate) fn validate_record_metadata(
     Ok(())
 }
 
-fn validate_geometries_parallel(features: &mut [FeatureRecord]) -> Result<(), TerraBoundError> {
-    let workers = std::thread::available_parallelism()
+pub(crate) fn configured_workers(max_cap: Option<usize>) -> usize {
+    let default_workers = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
-        .min(features.len());
+        .unwrap_or(1);
+    let capped = std::env::var("TERRABOUND_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .map_or(default_workers, |env_n| default_workers.min(env_n));
+    match max_cap {
+        Some(cap) => capped.clamp(1, cap),
+        None => capped.max(1),
+    }
+}
+
+pub(crate) fn validate_geometries_parallel(
+    features: &mut [FeatureRecord],
+) -> Result<(), TerraBoundError> {
+    let workers = configured_workers(None).min(features.len());
     if workers <= 1 {
         for feature in features {
             feature
@@ -530,7 +562,7 @@ fn validate_geometries_parallel(features: &mut [FeatureRecord]) -> Result<(), Te
 pub fn normalize_locale(locale: &str) -> String {
     locale.trim().replace('_', "-").to_ascii_lowercase()
 }
-fn fgb_error(error: impl std::fmt::Display) -> TerraBoundError {
+pub(crate) fn fgb_error(error: impl std::fmt::Display) -> TerraBoundError {
     TerraBoundError::FlatGeobuf(error.to_string())
 }
 pub(crate) fn decode_fgb_geometry(
@@ -589,13 +621,126 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-#[derive(Deserialize)]
-struct RawFeatureCollection {
-    #[serde(rename = "type")]
+struct StreamingFeatureCollection {
     kind: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_present_option")]
     crs: Option<serde_json::Value>,
-    features: Option<Vec<RawFeature>>,
+    records: Option<Result<Vec<FeatureRecord>, TerraBoundError>>,
+}
+
+impl StreamingFeatureCollection {
+    fn into_records_with_crs(self) -> Result<(Vec<FeatureRecord>, CoordType), TerraBoundError> {
+        if self.kind.as_deref() != Some("FeatureCollection") {
+            return Err(TerraBoundError::DataFormat(
+                "Expected FeatureCollection".into(),
+            ));
+        }
+        let crs = if let Some(crs) = self.crs {
+            let name = crs["properties"]["name"].as_str().unwrap_or("");
+            parse_geojson_crs_name(name).ok_or_else(|| {
+                TerraBoundError::DataFormat(format!(
+                    "Source CRS {name} requires explicit normalization to WGS84/CGCS2000"
+                ))
+            })?
+        } else {
+            CoordType::Wgs84
+        };
+        let records = self
+            .records
+            .ok_or_else(|| TerraBoundError::DataFormat("Missing features array".into()))??;
+        Ok((records, crs))
+    }
+}
+
+impl<'de> Deserialize<'de> for StreamingFeatureCollection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FeaturesSeed;
+        impl<'de> serde::de::DeserializeSeed<'de> for FeaturesSeed {
+            type Value = Result<Vec<FeatureRecord>, TerraBoundError>;
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                struct SeqVisitor;
+                impl<'de> serde::de::Visitor<'de> for SeqVisitor {
+                    type Value = Result<Vec<FeatureRecord>, TerraBoundError>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a GeoJSON features array")
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut records = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                        let mut i = 0usize;
+                        let mut deferred_err: Option<TerraBoundError> = None;
+                        while let Some(feat) = seq.next_element::<RawFeature>()? {
+                            if deferred_err.is_none() {
+                                let converted = (|| {
+                                    if feat.kind.as_deref() != Some("Feature") {
+                                        return Err(TerraBoundError::DataFormat(format!(
+                                            "Invalid Feature at {i}"
+                                        )));
+                                    }
+                                    let properties = feat.properties.ok_or_else(|| {
+                                        TerraBoundError::DataFormat(format!(
+                                            "Missing properties at {i}"
+                                        ))
+                                    })?;
+                                    let geometry = feat
+                                        .geometry
+                                        .ok_or_else(|| {
+                                            TerraBoundError::DataFormat(
+                                                "Expected administrative polygon".into(),
+                                            )
+                                        })?
+                                        .into_multipolygon()?;
+                                    properties.into_record(i as u64 + 1, geometry)
+                                })();
+                                match converted {
+                                    Ok(rec) => records.push(rec),
+                                    Err(e) => deferred_err = Some(e),
+                                }
+                            }
+                            i += 1;
+                        }
+                        Ok(match deferred_err {
+                            Some(e) => Err(e),
+                            None => Ok(records),
+                        })
+                    }
+                }
+                deserializer.deserialize_seq(SeqVisitor)
+            }
+        }
+
+        struct RootVisitor;
+        impl<'de> serde::de::Visitor<'de> for RootVisitor {
+            type Value = StreamingFeatureCollection;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a GeoJSON FeatureCollection object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut kind: Option<String> = None;
+                let mut crs: Option<serde_json::Value> = None;
+                let mut records: Option<Result<Vec<FeatureRecord>, TerraBoundError>> = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "type" => kind = map.next_value()?,
+                        "crs" => crs = Some(map.next_value()?),
+                        "features" => records = Some(map.next_value_seed(FeaturesSeed)?),
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(StreamingFeatureCollection { kind, crs, records })
+            }
+        }
+        deserializer.deserialize_map(RootVisitor)
+    }
 }
 
 #[derive(Deserialize)]

@@ -154,7 +154,7 @@ class EngineToolsTests(unittest.TestCase):
             self.assertEqual(archive_meta["file"], "terrabound-linux-amd64.tar.gz")
             with tarfile.open(tar_out, "r:gz") as tf:
                 names = tf.getnames()
-                self.assertEqual(names, ["terrabound-1.0.0-linux-amd64/include/terrabound.h"])
+                self.assertEqual(names, ["terrabound-1.1.0-linux-amd64/include/terrabound.h"])
                 self.assertNotIn("unknown", names[0])
 
 

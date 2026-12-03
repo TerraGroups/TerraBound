@@ -89,6 +89,7 @@ fn test_engine_resolution_hierarchy_and_address() {
             LocalizedName::new("南山区", "Nanshan District"),
         )),
         adm4: None,
+        adm5: None,
         bbox: nanshan_poly.bbox(),
         centroid: nanshan_poly.centroid(),
         geometry: MultiPolygon::new(vec![nanshan_poly]),
@@ -208,6 +209,7 @@ fn test_reverse_boundary_resolution_by_code() {
             LocalizedName::new("南山区", "Nanshan District"),
         )),
         adm4: None,
+        adm5: None,
         bbox: nanshan_poly.bbox(),
         centroid: nanshan_poly.centroid(),
         geometry: MultiPolygon::new(vec![nanshan_poly]),
@@ -262,6 +264,7 @@ fn test_reverse_boundary_resolution_by_name_and_disambiguation() {
             LocalizedName::new("朝阳区", "Chaoyang District"),
         )),
         adm4: None,
+        adm5: None,
         bbox: poly_beijing.bbox(),
         centroid: poly_beijing.centroid(),
         geometry: MultiPolygon::new(vec![poly_beijing]),
@@ -296,6 +299,7 @@ fn test_reverse_boundary_resolution_by_name_and_disambiguation() {
             LocalizedName::new("朝阳区", "Chaoyang District"),
         )),
         adm4: None,
+        adm5: None,
         bbox: poly_changchun.bbox(),
         centroid: poly_changchun.centroid(),
         geometry: MultiPolygon::new(vec![poly_changchun]),
@@ -360,6 +364,7 @@ fn test_geojson_serialization_compliance() {
             LocalizedName::new("南山区", "Nanshan District"),
         )),
         adm4: None,
+        adm5: None,
         bbox: poly.bbox(),
         centroid: poly.centroid(),
         geometry: MultiPolygon::new(vec![poly]),
@@ -380,5 +385,194 @@ fn test_geojson_serialization_compliance() {
     // 2. FeatureCollection RFC 7946 GeoJSON
     let coll = features_to_geojson_collection(std::iter::once(&feat));
     assert_eq!(coll["type"], "FeatureCollection");
+    assert!(coll.get("crs").is_none());
     assert_eq!(coll["features"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn test_cgcs2000_conversions_and_roundtrips() {
+    assert_eq!(
+        serde_json::from_str::<CoordType>(r#""cgcs2000""#).unwrap(),
+        CoordType::Cgcs2000
+    );
+    assert_eq!(
+        serde_json::to_string(&CoordType::Cgcs2000).unwrap(),
+        r#""cgcs2000""#
+    );
+    assert_eq!(CoordType::parse("CGCS2000").unwrap(), CoordType::Cgcs2000);
+    assert_eq!(CoordType::Cgcs2000.epsg_code(), Some(4490));
+    assert_eq!(CoordType::Wgs84.epsg_code(), Some(4326));
+    assert_eq!(CoordType::Gcj02.epsg_code(), None);
+
+    let (lon, lat) = (116.4074, 39.9042);
+    assert_eq!(wgs84_to_cgcs2000(lon, lat), (lon, lat));
+    assert_eq!(cgcs2000_to_wgs84(lon, lat), (lon, lat));
+    assert_eq!(
+        normalize_to_wgs84(lon, lat, CoordType::Cgcs2000).unwrap(),
+        (lon, lat)
+    );
+    assert_eq!(
+        from_wgs84(lon, lat, CoordType::Cgcs2000).unwrap(),
+        (lon, lat)
+    );
+    assert_eq!(
+        convert_coord(lon, lat, CoordType::Wgs84, CoordType::Cgcs2000).unwrap(),
+        (lon, lat)
+    );
+    assert_eq!(
+        convert_coord(lon, lat, CoordType::Cgcs2000, CoordType::Wgs84).unwrap(),
+        (lon, lat)
+    );
+
+    // Full round-trip between CGCS2000 -> GCJ-02 -> BD-09 -> CGCS2000
+    let (gcj_lon, gcj_lat) =
+        convert_coord(lon, lat, CoordType::Cgcs2000, CoordType::Gcj02).unwrap();
+    assert!((gcj_lon - lon).abs() > 0.001);
+    let (bd_lon, bd_lat) =
+        convert_coord(gcj_lon, gcj_lat, CoordType::Gcj02, CoordType::Bd09).unwrap();
+    assert!((bd_lon - gcj_lon).abs() > 0.001);
+    let (back_lon, back_lat) =
+        convert_coord(bd_lon, bd_lat, CoordType::Bd09, CoordType::Cgcs2000).unwrap();
+    assert!(
+        (back_lon - lon).abs() < 1e-5,
+        "back_lon={back_lon} lon={lon}"
+    );
+    assert!(
+        (back_lat - lat).abs() < 1e-5,
+        "back_lat={back_lat} lat={lat}"
+    );
+
+    let (direct_bd_lon, direct_bd_lat) =
+        convert_coord(lon, lat, CoordType::Cgcs2000, CoordType::Bd09).unwrap();
+    assert!((direct_bd_lon - bd_lon).abs() < 1e-10);
+    assert!((direct_bd_lat - bd_lat).abs() < 1e-10);
+}
+
+#[test]
+fn test_cgcs2000_dataset_io_and_boundary_output_coords() {
+    let dir = tempfile::tempdir().unwrap();
+    let poly = Polygon::new(
+        Ring::new(vec![
+            Point::new(116.30, 39.85),
+            Point::new(116.50, 39.85),
+            Point::new(116.50, 40.00),
+            Point::new(116.30, 40.00),
+            Point::new(116.30, 39.85),
+        ]),
+        vec![],
+    );
+    let feat = FeatureRecord {
+        id: 1,
+        source_id: "test".into(),
+        stable_id: "CN_110101".to_string(),
+        adm0: AdminUnit::new("CN", LocalizedName::new("中国", "China")),
+        adm1: Some(AdminUnit::new(
+            "110000",
+            LocalizedName::new("北京市", "Beijing"),
+        )),
+        adm2: Some(AdminUnit::new(
+            "110000",
+            LocalizedName::new("北京市", "Beijing"),
+        )),
+        adm3: Some(AdminUnit::new(
+            "110101",
+            LocalizedName::new("东城区", "Dongcheng District"),
+        )),
+        adm4: None,
+        adm5: None,
+        bbox: poly.bbox(),
+        centroid: poly.centroid(),
+        geometry: MultiPolygon::new(vec![poly]),
+    };
+
+    let base_engine = InMemoryEngine::from_features(vec![feat.clone()]).unwrap();
+    assert_eq!(base_engine.crs(), CoordType::Wgs84);
+
+    // Unsupported GCJ02/BD09 dataset export must fail
+    assert!(
+        write_dataset_with_coord(&base_engine, dir.path().join("bad.fgb"), CoordType::Gcj02)
+            .is_err()
+    );
+
+    // Write CGCS2000 GeoJSON and FGB and reload in both InMemory and Mmap engines
+    let cgcs_geojson = dir.path().join("cgcs2000.geojson");
+    let cgcs_fgb = dir.path().join("cgcs2000.fgb");
+    write_dataset_with_coord(&base_engine, &cgcs_geojson, CoordType::Cgcs2000).unwrap();
+    write_dataset_with_coord(&base_engine, &cgcs_fgb, CoordType::Cgcs2000).unwrap();
+
+    let gj_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cgcs_geojson).unwrap()).unwrap();
+    assert_eq!(gj_val["crs"]["properties"]["name"], "EPSG:4490");
+
+    let mem_from_gj = InMemoryEngine::open(&cgcs_geojson).unwrap();
+    assert_eq!(mem_from_gj.crs(), CoordType::Cgcs2000);
+    let mem_from_fgb = InMemoryEngine::open(&cgcs_fgb).unwrap();
+    assert_eq!(mem_from_fgb.crs(), CoordType::Cgcs2000);
+    let mmap_from_fgb = MmapEngine::open(&cgcs_fgb).unwrap();
+    assert_eq!(mmap_from_fgb.crs(), CoordType::Cgcs2000);
+
+    // Also accept urn:ogc:def:crs:EPSG::4490 on GeoJSON input, while still rejecting EPSG:3857
+    let mut urn_gj = gj_val.clone();
+    urn_gj["crs"]["properties"]["name"] = serde_json::json!("urn:ogc:def:crs:EPSG::4490");
+    assert_eq!(
+        InMemoryEngine::from_geojson_str(&urn_gj.to_string())
+            .unwrap()
+            .crs(),
+        CoordType::Cgcs2000
+    );
+    let mut bad_crs = gj_val;
+    bad_crs["crs"]["properties"]["name"] = serde_json::json!("EPSG:3857");
+    assert!(InMemoryEngine::from_geojson_str(&bad_crs.to_string()).is_err());
+
+    // Resolve with CoordType::Cgcs2000 input
+    let cgcs_opts = ResolveOptions {
+        coord_type: CoordType::Cgcs2000,
+        allow_snap: false,
+        ..Default::default()
+    };
+    let resolved = mmap_from_fgb.resolve(116.40, 39.92, &cgcs_opts).unwrap();
+    assert_eq!(resolved.match_type, MatchType::Exact);
+    assert_eq!(resolved.stable_id.as_deref(), Some("CN_110101"));
+
+    // Boundary export with output_coord_type = cgcs2000 emits top-level EPSG:4490 crs and bit-exact coordinates
+    let q_cgcs = BoundaryQuery::default().with_output_coord_type(CoordType::Cgcs2000);
+    for raw_bytes in [
+        mem_from_fgb.boundary_geojson(Some(&q_cgcs)).unwrap(),
+        mmap_from_fgb.boundary_geojson(Some(&q_cgcs)).unwrap(),
+    ] {
+        let out: serde_json::Value = serde_json::from_slice(&raw_bytes).unwrap();
+        assert_eq!(out["crs"]["properties"]["name"], "EPSG:4490");
+        assert_eq!(out["numberReturned"], 1);
+        assert!(out["features"][0].get("crs").is_none());
+        assert_eq!(
+            out["features"][0]["geometry"]["coordinates"][0][0][0],
+            serde_json::json!([116.3, 39.85])
+        );
+    }
+
+    // Boundary export with output_coord_type = gcj02/bd09 transforms coordinates and omits crs
+    for target in [CoordType::Gcj02, CoordType::Bd09] {
+        let q = BoundaryQuery::by_code("110101").with_output_coord_type(target);
+        let out: serde_json::Value =
+            serde_json::from_slice(&mmap_from_fgb.boundary_geojson(Some(&q)).unwrap()).unwrap();
+        assert!(out.get("crs").is_none());
+        let first_pt = &out["features"][0]["geometry"]["coordinates"][0][0][0];
+        let (exp_x, exp_y) = convert_coord(116.30, 39.85, CoordType::Wgs84, target).unwrap();
+        assert!((first_pt[0].as_f64().unwrap() - exp_x).abs() < 1e-12);
+        assert!((first_pt[1].as_f64().unwrap() - exp_y).abs() < 1e-12);
+    }
+
+    // Boundary bbox filter with GCJ-02 input coordinates
+    let (gcj_min_x, gcj_min_y) =
+        convert_coord(116.35, 39.88, CoordType::Wgs84, CoordType::Gcj02).unwrap();
+    let (gcj_max_x, gcj_max_y) =
+        convert_coord(116.45, 39.95, CoordType::Wgs84, CoordType::Gcj02).unwrap();
+    let q_gcj_bbox = BoundaryQuery::default()
+        .with_bbox(BBox::new(gcj_min_x, gcj_min_y, gcj_max_x, gcj_max_y))
+        .with_coord_type(CoordType::Gcj02)
+        .with_output_coord_type(CoordType::Cgcs2000);
+    let out_bbox: serde_json::Value =
+        serde_json::from_slice(&mem_from_fgb.boundary_geojson(Some(&q_gcj_bbox)).unwrap()).unwrap();
+    assert_eq!(out_bbox["numberReturned"], 1);
+    assert_eq!(out_bbox["crs"]["properties"]["name"], "EPSG:4490");
 }

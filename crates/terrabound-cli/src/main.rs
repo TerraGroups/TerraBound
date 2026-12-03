@@ -2,8 +2,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::time::Instant;
 use terrabound_core::{
-    features_to_geojson_collection, parse_bbox_str, BoundaryQuery, CoordType, FeatureRecord,
-    ResolveOptions, TerraBoundEngine,
+    convert_coord, features_to_geojson_collection_with_coord, parse_bbox_str,
+    transform_bbox_from_wgs84, BoundaryQuery, CoordType, FeatureRecord, ResolveOptions,
+    TerraBoundEngine,
 };
 
 #[derive(Parser, Debug)]
@@ -21,6 +22,7 @@ struct Cli {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum, Debug)]
 enum CoordTypeArg {
     Wgs84,
+    Cgcs2000,
     Gcj02,
     Bd09,
 }
@@ -29,6 +31,7 @@ impl From<CoordTypeArg> for CoordType {
     fn from(c: CoordTypeArg) -> Self {
         match c {
             CoordTypeArg::Wgs84 => CoordType::Wgs84,
+            CoordTypeArg::Cgcs2000 => CoordType::Cgcs2000,
             CoordTypeArg::Gcj02 => CoordType::Gcj02,
             CoordTypeArg::Bd09 => CoordType::Bd09,
         }
@@ -59,9 +62,17 @@ struct DatasetArgs {
     #[arg(long, default_value_t = 64)]
     cache_mb: usize,
 
-    /// Optional directory containing i18n language packs and manifest.json
+    /// Optional directory containing i18n language packs and manifest.json (repeatable; merged in order)
     #[arg(long)]
-    i18n: Option<PathBuf>,
+    i18n: Vec<PathBuf>,
+
+    /// Optional sharded ADM4-ADM5 extension `.fgb` file (repeatable; later extensions override earlier ones)
+    #[arg(long)]
+    extension: Vec<PathBuf>,
+
+    /// Optional directory of extension `.fgb` shards (or `extensions.json` manifest)
+    #[arg(long)]
+    extension_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -118,6 +129,29 @@ enum Commands {
 
     /// Reverse-lookup administrative boundary geometry by stable_id, code, name, or bbox
     Boundary(Box<BoundaryArgs>),
+
+    /// Convert a coordinate between supported coordinate systems (wgs84, cgcs2000, gcj02, bd09)
+    Convert {
+        /// Longitude (-180.0 to 180.0)
+        #[arg(long, allow_negative_numbers = true)]
+        lon: f64,
+
+        /// Latitude (-90.0 to 90.0)
+        #[arg(long, allow_negative_numbers = true)]
+        lat: f64,
+
+        /// Source coordinate system
+        #[arg(long, value_enum)]
+        from: CoordTypeArg,
+
+        /// Target coordinate system
+        #[arg(long, value_enum)]
+        to: CoordTypeArg,
+
+        /// Format output as JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -159,13 +193,25 @@ struct BoundaryArgs {
     #[arg(long)]
     adm4: Option<String>,
 
+    /// Optional ADM5 filter for disambiguation
+    #[arg(long)]
+    adm5: Option<String>,
+
     /// Optional viewport bbox filter (`min_lon,min_lat,max_lon,max_lat`)
     #[arg(long, allow_negative_numbers = true)]
     bbox: Option<String>,
 
-    /// Optional maximum administrative level (`0..=4`)
+    /// Optional maximum administrative level (`0..=5`)
     #[arg(long)]
     max_level: Option<u8>,
+
+    /// Coordinate system of input `--bbox` filter (default: wgs84)
+    #[arg(long, value_enum, default_value_t = CoordTypeArg::Wgs84)]
+    coord: CoordTypeArg,
+
+    /// Target coordinate system for boundary geometry output (default: wgs84)
+    #[arg(long, value_enum, default_value_t = CoordTypeArg::Wgs84)]
+    output_coord: CoordTypeArg,
 
     /// Output full GeoJSON (Feature or FeatureCollection)
     #[arg(long, default_value_t = false)]
@@ -188,8 +234,14 @@ fn open_dataset(args: &DatasetArgs) -> Result<TerraBoundEngine, terrabound_core:
     } else {
         TerraBoundEngine::open_with_cache_bytes(&args.data, mmap, cache_bytes)?
     };
-    if let Some(i18n_dir) = &args.i18n {
-        engine.load_i18n_dir(i18n_dir)?;
+    for i18n_dir in &args.i18n {
+        engine.merge_i18n_dir(i18n_dir)?;
+    }
+    if let Some(ext_dir) = &args.extension_dir {
+        engine.attach_extension_dir(ext_dir)?;
+    }
+    for ext_path in &args.extension {
+        engine.attach_extension(ext_path)?;
     }
     Ok(engine)
 }
@@ -287,6 +339,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .get("adm4")
                             .map_or(a4.display_name(lang_opt), |d| d.name.as_str()),
                         a4.code
+                    );
+                }
+                if let Some(a5) = &res.adm5 {
+                    println!(
+                        "ADM5:             {} [Code: {}]",
+                        res.display_names
+                            .get("adm5")
+                            .map_or(a5.display_name(lang_opt), |d| d.name.as_str()),
+                        a5.code
                     );
                 }
                 println!("Hierarchy:        {}", res.hierarchy_codes.join(" -> "));
@@ -391,6 +452,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("=== Dataset Information ===");
             println!("Source:           {}", source_path.display());
             println!("Engine Mode:      {}", engine.mode_name());
+            if let Some(epsg) = engine.crs().epsg_code() {
+                println!(
+                    "Dataset CRS:      {} (EPSG:{})",
+                    engine.crs().as_str(),
+                    epsg
+                );
+            } else {
+                println!("Dataset CRS:      {}", engine.crs().as_str());
+            }
             println!("Admin Polygons:   {}", engine.feature_count());
             println!(
                 "Boundary Lines:   {} (skipped non-polygon layers)",
@@ -405,6 +475,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     langs.join(", ")
                 }
             );
+            let extensions = engine.extensions();
+            if !extensions.is_empty() {
+                let total_extension_features: usize = extensions.iter().map(|o| o.features).sum();
+                println!(
+                    "Extensions:       {} shard(s), {} extension features",
+                    extensions.len(),
+                    total_extension_features
+                );
+            }
             if let Some(b) = engine.bounds() {
                 println!(
                     "Bounding Box:     Min Lon: {:.4}, Min Lat: {:.4}",
@@ -430,14 +509,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 adm2,
                 adm3,
                 adm4,
+                adm5,
                 bbox,
                 max_level,
+                coord,
+                output_coord,
                 geojson,
                 geom_only,
                 output,
             } = *b;
             let start = Instant::now();
             let parsed_bbox = bbox.as_deref().map(parse_bbox_str).transpose()?;
+            let out_coord: CoordType = output_coord.into();
             let query = BoundaryQuery {
                 stable_id,
                 code,
@@ -448,17 +531,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 adm2,
                 adm3,
                 adm4,
+                adm5,
                 bbox: parsed_bbox,
                 max_level,
+                coord_type: Some(coord.into()),
+                output_coord_type: Some(out_coord),
             };
 
             query.validate()?;
             let engine = open_dataset(&source)?;
             let query_start = Instant::now();
-            let selected = engine.selected_metadata(Some(&query))?;
+            let selected = engine.select_boundary_items(Some(&query))?;
             let results: Vec<FeatureRecord> = selected
-                .into_iter()
-                .map(|m| engine.load_feature(m).map(|c| c.into_owned()))
+                .iter()
+                .map(|item| engine.load_boundary_item(item).map(|c| c.into_owned()))
                 .collect::<Result<_, _>>()?;
             let query_elapsed = query_start.elapsed();
 
@@ -469,20 +555,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let json_text = if geom_only {
                 if results.len() == 1 {
-                    serde_json::to_string_pretty(&results[0].to_geojson_geometry())?
+                    serde_json::to_string_pretty(
+                        &results[0].to_geojson_geometry_with_coord(out_coord),
+                    )?
                 } else {
-                    let geoms: Vec<_> = results.iter().map(|f| f.to_geojson_geometry()).collect();
+                    let geoms: Vec<_> = results
+                        .iter()
+                        .map(|f| f.to_geojson_geometry_with_coord(out_coord))
+                        .collect();
                     serde_json::to_string_pretty(&geoms)?
                 }
             } else if geojson || output.is_some() {
                 if results.len() == 1 {
-                    serde_json::to_string_pretty(&results[0].to_geojson_feature())?
+                    serde_json::to_string_pretty(
+                        &results[0].to_geojson_feature_with_coord(out_coord),
+                    )?
                 } else {
-                    serde_json::to_string_pretty(&features_to_geojson_collection(results.iter()))?
+                    serde_json::to_string_pretty(&features_to_geojson_collection_with_coord(
+                        results.iter(),
+                        out_coord,
+                    ))?
                 }
             } else {
                 println!("=== TerraBound Boundary Resolution Result ===");
                 println!("Matches Found:    {}", results.len());
+                println!("Coordinate Sys:   {}", out_coord.as_str());
                 println!("Query Time:       {:.2?}", query_elapsed);
                 println!("Engine Load Time: {:.2?}", start.elapsed() - query_elapsed);
                 println!();
@@ -497,6 +594,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 + p.interiors.iter().map(|h| h.points.len()).sum::<usize>()
                         })
                         .sum();
+                    let (cx, cy) = convert_coord(
+                        feat.centroid.x,
+                        feat.centroid.y,
+                        CoordType::Wgs84,
+                        out_coord,
+                    )?;
+                    let bbox = transform_bbox_from_wgs84(feat.bbox, out_coord);
 
                     println!(
                         "[#{}] {} ({})",
@@ -507,12 +611,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("  English:        {}", feat.formatted_address_en());
                     println!("  Level:          Admin Level {}", feat.resolved_level());
                     println!(
-                        "  Centroid:       lon = {:.6}, lat = {:.6}",
-                        feat.centroid.x, feat.centroid.y
+                        "  Centroid:       lon = {:.6}, lat = {:.6} ({})",
+                        cx,
+                        cy,
+                        out_coord.as_str()
                     );
                     println!(
                         "  Bounding Box:   [{:.4}, {:.4}, {:.4}, {:.4}]",
-                        feat.bbox.min_x, feat.bbox.min_y, feat.bbox.max_x, feat.bbox.max_y
+                        bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y
                     );
                     println!(
                         "  Geometry:       MultiPolygon with {} polygon(s), {} total vertices",
@@ -535,6 +641,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             } else {
                 println!("{}", json_text);
+            }
+        }
+
+        Commands::Convert {
+            lon,
+            lat,
+            from,
+            to,
+            json,
+        } => {
+            let from_coord: CoordType = from.into();
+            let to_coord: CoordType = to.into();
+            let (out_lon, out_lat) = convert_coord(lon, lat, from_coord, to_coord)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "longitude": out_lon,
+                        "latitude": out_lat,
+                        "coord_type": to_coord.as_str(),
+                        "epsg": to_coord.epsg_code(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "{:.10}, {:.10} ({} -> {})",
+                    out_lon,
+                    out_lat,
+                    from_coord.as_str(),
+                    to_coord.as_str()
+                );
             }
         }
     }

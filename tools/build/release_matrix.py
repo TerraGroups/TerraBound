@@ -13,7 +13,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_sdk import TARGETS, code_digests
-from release import canonical, sha256, verify
+from release import canonical, sha256, stage_extensions, verify
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -51,7 +51,7 @@ PLATFORM_SLUGS = {
     "x86_64-apple-ios": "ios-sim-amd64",
 }
 
-def package(target,build_root,data,languages,provenance,output_root,lod_dir=None):
+def package(target,build_root,data,languages,provenance,output_root,lod_dir=None,extensions=None):
     if bool(data) == bool(lod_dir):
         raise ValueError("Provide exactly one of --data or --lod-dir")
     lod_root = Path(lod_dir).resolve() if lod_dir else None
@@ -111,6 +111,7 @@ def package(target,build_root,data,languages,provenance,output_root,lod_dir=None
     copy(build_dir/"build.json",root/"build.json")
     copy(build_dir/"architecture.json",root/"architecture.json")
     version=tomllib.loads((ROOT/"Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    extension_rels=stage_extensions(extensions,root,copy_fn=lambda src,dst:copy(src,dst,link=True))
     manifest={"schema_version":1,"identity_schema":1,"abi_version":1,"engine_version":version,
         "target":target,"toolchain":build["toolchain"],"dataset":"data/boundaries.fgb","dictionaries":locales,
         "binaries":binaries,"requirements":build["requirements"],"source_sha256":build["source_sha256"],
@@ -118,6 +119,8 @@ def package(target,build_root,data,languages,provenance,output_root,lod_dir=None
         "files":{p.relative_to(root).as_posix():{"size_bytes":p.stat().st_size,"sha256":sha256(p)} for p in root.rglob("*") if p.is_file()}}
     if lods:
         manifest["lods"]=lods
+    if extension_rels:
+        manifest["extensions"]=extension_rels
     manifest["release_id"]=hashlib.sha256(canonical(manifest)).hexdigest()
     path=root/"release.json";path.write_bytes(canonical(manifest)+b"\n");verify(path)
     return {"target":target,"release_id":manifest["release_id"],"manifest":str(path),"files":len(manifest["files"])}
@@ -144,8 +147,8 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser();commands=parser.add_subparsers(dest="command",required=True)
     pack=commands.add_parser("pack");pack.add_argument("--target",choices=TARGETS,required=True);pack.add_argument("--build-root",required=True)
     src_group=pack.add_mutually_exclusive_group(required=True);src_group.add_argument("--data");src_group.add_argument("--lod-dir")
-    pack.add_argument("--i18n",required=True);pack.add_argument("--provenance",required=True);pack.add_argument("--output-root",required=True)
+    pack.add_argument("--i18n",required=True);pack.add_argument("--extension",action="append",default=[]);pack.add_argument("--provenance",required=True);pack.add_argument("--output-root",required=True)
     compressed=commands.add_parser("archive");compressed.add_argument("directory");compressed.add_argument("output")
     args=parser.parse_args()
-    result=package(args.target,args.build_root,args.data,args.i18n,args.provenance,args.output_root,lod_dir=args.lod_dir) if args.command=="pack" else archive(args.directory,args.output)
+    result=package(args.target,args.build_root,args.data,args.i18n,args.provenance,args.output_root,lod_dir=args.lod_dir,extensions=args.extension) if args.command=="pack" else archive(args.directory,args.output)
     print(json.dumps(result,ensure_ascii=False),flush=True)
