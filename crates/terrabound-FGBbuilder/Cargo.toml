@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "FlatGeobuf (.fgb) compiler, L0-L3 LOD generator, and 2D topology auditor for TerraBound Schema 1 GeoJSON"
 
 [dependencies]
 terrabound-core.workspace = true

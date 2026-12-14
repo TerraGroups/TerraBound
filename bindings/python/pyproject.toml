@@ -10,12 +10,25 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
 authors = [{name = "TerraBound Contributors"}]
-keywords = ["geocoding", "reverse-geocoding", "gis", "flatgeobuf", "offline"]
+keywords = ["geocoding", "reverse-geocoding", "gis", "flatgeobuf", "geojson", "offline", "administrative-boundaries", "wgs84", "gcj02", "bd09"]
 classifiers = [
+    "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Software Development :: Libraries :: Python Modules",
 ]
+
+[project.urls]
+Homepage = "https://terragroups.github.io/TerraBound-Docs/"
+Documentation = "https://terragroups.github.io/TerraBound-Docs/docs/sdk/guide/"
+Repository = "https://github.com/TerraGroups/TerraBound"
+Issues = "https://github.com/TerraGroups/TerraBound/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]

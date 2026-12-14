@@ -1,0 +1,26 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "TerraBound",
+  "description": "Offline-first administrative boundary reverse-geocoding and full-precision GeoJSON boundary query engine in Rust (CLI, HTTP, C ABI, Python SDK).",
+  "folders": [
+    "crates/terrabound-core/src",
+    "crates/terrabound-cli/src",
+    "crates/terrabound-server/src",
+    "crates/terrabound-FGBbuilder/src",
+    "crates/terrabound-ffi/src",
+    "bindings/python/terrabound",
+    "examples/sdk"
+  ],
+  "excludeFolders": [
+    "target",
+    "temp",
+    "dist",
+    "docs/internal",
+    ".github"
+  ],
+  "rules": [
+    "All user-facing documentation, Schema 1 specifications, and SDK manuals are maintained in https://github.com/TerraGroups/TerraBound-Docs (https://terragroups.github.io/TerraBound-Docs/).",
+    "All upstream GIS/ETL and i18n dictionary scripts live in https://github.com/TerraGroups/TerraBound-Data.",
+    "Always verify allow_snap, no_match/ZZ, and coordinate system (wgs84, cgcs2000, gcj02, bd09) contracts against Schema 1 documentation."
+  ]
+}

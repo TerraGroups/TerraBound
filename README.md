@@ -21,6 +21,20 @@
 
 **TerraBound** is an offline-first administrative boundary reverse-geocoding and full-precision GeoJSON boundary query engine written in Rust. It resolves `(longitude, latitude)` across multi-tier hierarchies (`adm0`–`adm5`, including dynamic runtime ADM4–ADM5 extensions) and `wgs84`/`cgcs2000`/`gcj02`/`bd09` coordinate systems, returning original-precision boundaries via **`InMemoryEngine`** or **`MmapEngine`** (FlatGeobuf memory-mapped lazy decoding), with Rust, CLI, HTTP, C ABI, and zero-dependency Python SDK delivery.
 
+## Key Features
+
+- **Offline-First & Zero External Services**: Sub-millisecond point-in-polygon reverse geocoding using local FlatGeobuf (`.fgb`) datasets—no network calls, API keys, or external spatial databases required.
+- **Dual Execution Engines**: Choose **`InMemoryEngine`** for maximum throughput or **`MmapEngine`** for low-RSS memory-mapped lazy decoding with disk R-Tree spatial indexing.
+- **Multi-Tier & Extensible Hierarchy (`adm0`–`adm5`)**: Built-in global `adm0`–`adm3` resolution plus runtime-mountable regional **ADM4 (township/subdistrict)** and **ADM5 (village/community)** extension shards with `.tbidx` sidecars.
+- **Multi-CRS & Full-Precision GeoJSON**: Native support for `wgs84`, `cgcs2000`, `gcj02`, and `bd09` coordinates, returning original-precision GeoJSON boundaries by `stable_id` or L0–L3 LOD tiers.
+- **Multi-Language Delivery**: Ships as a Rust library (`terrabound-core`), CLI (`terrabound-cli`), Axum HTTP microservice (`terrabound-server`), FGB compiler & 2D topology auditor (`terrabound-FGBbuilder`), C ABI (`terrabound-ffi`), and zero-dependency Python SDK (`terrabound`).
+
+## Use Cases
+
+- **Air-gapped & Privacy-Preserving Geocoding**: Resolve GPS coordinates to administrative regions inside private VPCs, edge devices, or compliance-sensitive environments.
+- **Geospatial Analytics & Data Enrichment**: Batch-enrich `(lon, lat)` logs with standardized `adm0`–`adm5` hierarchies and `stable_id` keys via Rust, CLI, or Python.
+- **Map Visualization & Fence Rendering**: Fetch exact-precision GeoJSON administrative polygons for UI rendering and geofencing without running PostGIS.
+
 ## Quickstart
 
 ```bash

@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Core geometry, spatial indexing and offline resolution engine for TerraBound"
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["science::geo"]
+description = "Core geometry, R-Tree spatial indexing, FlatGeobuf mmap engine, and offline reverse-geocoding library for TerraBound"
 
 [dependencies]
 serde.workspace = true

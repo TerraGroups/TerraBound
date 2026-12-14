@@ -14,7 +14,11 @@ edition = "2021"
 authors = ["TerraBound Contributors"]
 license = "MIT"
 repository = "https://github.com/TerraGroups/TerraBound"
-description = "Lightweight, Offline-First, Global Administrative Boundary Resolution Engine"
+homepage = "https://terragroups.github.io/TerraBound-Docs/"
+documentation = "https://terragroups.github.io/TerraBound-Docs/docs/reference/schema/"
+readme = "README.md"
+keywords = ["gis", "geocoding", "reverse-geocoding", "flatgeobuf", "geojson"]
+categories = ["science::geo", "command-line-utilities"]
 
 [workspace.dependencies]
 terrabound-core = { path = "crates/terrabound-core" }
